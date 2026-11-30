@@ -20,8 +20,20 @@
   h2 { margin: 0; font: 600 .85rem/1.5 ui-monospace, monospace; }
   button { background: none; border: 0; padding: .25rem 0; text-decoration: underline; font: inherit; cursor: pointer; }
   #label { margin: .85rem 0 .15rem; font-size: clamp(2.6rem, 8vw, 4.8rem); line-height: 1.05; font-weight: 550; letter-spacing: -.055em; overflow-wrap: anywhere; }
-  #meta { color: var(--muted); font: .9rem/1.6 ui-monospace, monospace; margin: .55rem 0 1.35rem; }
+  #meta { color: var(--muted); font: .9rem/1.6 ui-monospace, monospace; margin: .55rem 0 .35rem; }
+  #note { color: var(--muted); font-size: .92rem; margin: .65rem 0 1.2rem; }
   pre { margin: .9rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.65 ui-monospace, monospace; }
+  form { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .9rem; }
+  input { flex: 1 1 13rem; min-width: 0; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 2px; background: transparent; color: var(--fg); font: inherit; }
+  input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .primary { border: 1px solid var(--accent); padding: .55rem .9rem; text-decoration: none; }
+  #lookup { min-height: 1.5em; margin: .9rem 0 0; font-weight: 600; }
+  details { margin-top: 1.2rem; }
+  summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .9rem; margin: .8rem 0 0; font: .85rem/1.5 ui-monospace, monospace; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 </style>
 <main>
   <header><h1>Devicor</h1><a href="https://github.com/Fir3st/devicor">GitHub ↗</a></header>
@@ -29,35 +41,79 @@
   <section aria-labelledby="live">
     <div class="row"><h2 id="live">Your device</h2><button id="run" type="button" hidden>Run again</button></div>
     <div role="status" aria-live="polite" aria-atomic="true"><div id="label"></div><div id="meta"></div></div>
+    <p id="note" hidden>iOS browsers do not expose the iPhone model. <a href="https://github.com/Fir3st/devicor#exact-iphone-model">Exact model options</a></p>
+    <details>
+      <summary>Signals</summary>
+      <dl><dt>User agent</dt><dd id="ua"></dd><dt>Screen</dt><dd id="screen"></dd><dt>Source</dt><dd id="source"></dd></dl>
+    </details>
     <noscript>Enable JavaScript to detect your device.</noscript>
+  </section>
+  <section aria-labelledby="lookup-title">
+    <h2 id="lookup-title">Test an Apple identifier</h2>
+    <form id="lookup-form">
+      <label for="identifier" class="sr-only">Apple identifier</label>
+      <input id="identifier" name="identifier" value="iPhone15,4" autocomplete="off" spellcheck="false" placeholder="iPhone15,4 or A3090">
+      <button class="primary" type="submit">Look up</button>
+    </form>
+    <p id="lookup" role="status" aria-live="polite"></p>
   </section>
   <section aria-labelledby="example"><h2 id="example">Example</h2>
 <pre><code>import { detectDevice } from './devicor.js';
 
 const device = await detectDevice();
-console.log(device.label);</code></pre>
+console.log(device.label); // iPhone
+
+// In your native app, pass the hardware identifier:
+const exact = await detectDevice({ appleIdentifier: 'iPhone15,4' });
+console.log(exact.label); // iPhone 15</code></pre>
   </section>
 </main>
 <script type="module">
   const button = document.querySelector('#run');
   const label = document.querySelector('#label');
   const meta = document.querySelector('#meta');
+  const note = document.querySelector('#note');
+  const ua = document.querySelector('#ua');
+  const screenLine = document.querySelector('#screen');
+  const source = document.querySelector('#source');
+  const form = document.querySelector('#lookup-form');
+  const input = document.querySelector('#identifier');
+  const lookup = document.querySelector('#lookup');
+  const { createDetector } = await import('./devicor.js');
+  const detector = createDetector();
+
+  function show(device) {
+    label.textContent = device.label;
+    meta.textContent = `Type: ${device.deviceType} · Match: ${device.match}`;
+    note.hidden = !(device.family === 'iPhone' && device.match === 'family');
+    source.textContent = device.source ?? '—';
+  }
+
   async function run() {
     button.disabled = true;
     label.textContent = 'Detecting…';
     meta.textContent = '';
     try {
-      const { detectDevice } = await import('./devicor.js');
-      const device = await detectDevice();
-      label.textContent = device.label;
-      meta.textContent = `Type: ${device.deviceType} · Match: ${device.match}`;
+      show(await detector.detect());
     } catch {
       label.textContent = 'Detection unavailable';
     } finally {
       button.hidden = false;
       button.disabled = false;
+      ua.textContent = navigator.userAgent;
+      screenLine.textContent = `${screen.width} × ${screen.height} @ ${devicePixelRatio}`;
     }
   }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (!value) return;
+    lookup.textContent = 'Looking up…';
+    const device = await detector.identify({ appleIdentifier: value });
+    lookup.textContent = `${device.label} · ${device.match}${device.modelCode ? ` · ${device.modelCode}` : ''}`;
+  });
+
   button.addEventListener('click', run);
   run();
 </script>

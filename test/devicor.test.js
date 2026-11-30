@@ -112,6 +112,65 @@ test('Apple retail and machine IDs resolve through live-generated catalog; a sha
   assert.equal((await identify({ appleIdentifier: 'Mac14,2' })).label, 'MacBook Air (M2, 2022)');
   assert.equal((await identify({ appleIdentifier: 'A1176' })).match, 'code');
   assert.equal((await identify({ userAgent: safari(18) + ' Devicor/iPhone15,2' })).label, 'iPhone 14 Pro');
+  assert.equal((await identify({ modelName: 'iPhone 15' })).label, 'iPhone 15');
+});
+
+test('Meta in-app browsers expose the exact Apple machine ID', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const facebook = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6_1 like Mac OS X) AppleWebKit/615.1.15 (KHTML, like Gecko) Mobile/21G93 [FBAN/FBIOS;FBAV/498.0.0.35.305;FBBV/691089697;FBDV/iPhone15,4;FBMD/iPhone;FBSN/iOS;FBSV/17.6.1;FBSS/3;FBID/phone;FBLC/en_GB;FBOP/5;FBRV/694568809;IABMV/1]';
+  const instagram = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/23E254 Instagram 432.0.0.27.62 (iPhone15,4; iOS 26_4_1; en_GB; en-GB; scale=3.00; 1179x2556; IABMV/1; 983743279) NW/3 Safari/604.1';
+  const threads = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/23F77 Barcelona 381.0.0.21.84 (iPhone15,4; iOS 26_5; en_US; en; scale=3.00; 1179x2556; 735594503)';
+  for (const userAgent of [facebook, instagram, threads]) {
+    const r = await identify({ userAgent });
+    assert.equal(r.label, 'iPhone 15');
+    assert.equal(r.match, 'reported');
+    assert.equal(r.source, 'app-user-agent');
+  }
+});
+
+test('app-specific Apple identifiers (WhatsApp Device, Gmail hw, bare machine token) resolve exactly', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const whatsapp = await identify({ userAgent: 'WhatsApp/2.26.17.76 iOS/26.4.2 Device/iPhone_12_Pro_Max' });
+  assert.equal(whatsapp.label, 'iPhone 12 Pro Max');
+  assert.equal(whatsapp.modelCode, null);
+  assert.equal(whatsapp.source, 'app-user-agent');
+  const gmail = await identify({ userAgent: 'com.google.Gmail/6.0.201115 iSL/3.3 iPhone/14.2 hw/iPhone11_8 (gzip),gzip(gfe)' });
+  assert.equal(gmail.label, 'iPhone XR');
+  assert.equal(gmail.modelCode, 'iPhone11,8');
+  assert.equal((await identify({ userAgent: safari(18) + ' CriOS/139.0 (iPhone15,4; CPU iPhone OS 17_5)' })).label, 'iPhone 15');
+});
+
+test('native bridge and explicit app identifier produce exact models in Safari', async t => {
+  const api = await serve(t, staticPage);
+  globalThis.__DEVICOR_APPLE_IDENTIFIER__ = 'iPhone15,4';
+  t.after(() => { delete globalThis.__DEVICOR_APPLE_IDENTIFIER__; });
+  const bridged = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(bridged.label, 'iPhone 15');
+  assert.equal(bridged.source, 'native-bridge');
+  assert.equal(bridged.match, 'reported');
+  const explicit = await createDetector({ ...api, storage: null }).detect({ appleIdentifier: 'iPhone15,2' });
+  assert.equal(explicit.label, 'iPhone 14 Pro');
+  assert.equal(explicit.source, 'native');
+});
+
+test('DOM bridge attribute and server header are exact signals', async t => {
+  const api = await serve(t, staticPage);
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { dataset: { devicorAppleIdentifier: 'iPhone15,4' } },
+    querySelector: () => null,
+  } });
+  t.after(() => { delete globalThis.document; });
+  const dom = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(dom.label, 'iPhone 15');
+  assert.equal(dom.source, 'native-bridge');
+  delete globalThis.document.documentElement.dataset.devicorAppleIdentifier;
+  globalThis.document.querySelector = () => ({ content: 'iPhone15,4' });
+  const meta = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(meta.label, 'iPhone 15');
+  const header = await createDetector({ ...api, storage: null })
+    .fromHeaders(new Headers({ 'X-Devicor-Apple-Identifier': 'iPhone15,4' }));
+  assert.equal(header.label, 'iPhone 15');
+  assert.equal(header.source, 'native-header');
 });
 
 test('HTTP client hints: model on reduced UA, specific form factor before Mobile, optional headers', async t => {

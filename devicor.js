@@ -6,6 +6,26 @@ function modelLabel(brand, model) {
   return model.toLowerCase() === brand.toLowerCase() ? model : `${brand} ${model}`;
 }
 
+const normalizedName = value => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+const nameIndexes = new WeakMap();
+
+function appleNameIndex(doc) {
+  let index = nameIndexes.get(doc);
+  if (!index) {
+    index = new Map();
+    for (const pairs of Object.values(doc.entries)) {
+      for (const pair of pairs) {
+        const key = normalizedName(pair[1]);
+        if (!key) continue;
+        if (!index.has(key)) index.set(key, new Map());
+        index.get(key).set(pair[0] + '\0' + pair[1], pair);
+      }
+    }
+    nameIndexes.set(doc, index);
+  }
+  return index;
+}
+
 export function createDetector(options) {
   const read = catalogReader(options);
 
@@ -20,14 +40,18 @@ export function createDetector(options) {
       family, brand: isApple ? 'Apple' : null, model: null, modelCode: code,
       match: code ? 'code' : family ? 'family' : type !== 'unknown' ? 'type' : 'unknown',
       source: id.source ?? (type !== 'unknown' ? 'form-factor' : null), catalogStatus: 'unused', catalogRevision: null };
-    if (!code || (!id.apple && family !== 'Android')) return result;
+    if ((!code && !id.modelName) || (!id.apple && family !== 'Android')) return result;
 
-    const key = code.toLowerCase();
+    const key = code?.toLowerCase() ?? null;
     const { doc, status } = await read(id.apple ? 'apple' : androidPart(key));
     result.catalogStatus = status;
     result.catalogRevision = doc?.revision ?? null;
-    if (!doc || !Object.hasOwn(doc.entries, key)) return result;
-    let pairs = doc.entries[key];
+    let pairs = key && doc && Object.hasOwn(doc.entries, key) ? doc.entries[key] : null;
+    if (!pairs && id.apple && id.modelName && doc) {
+      const named = appleNameIndex(doc).get(normalizedName(id.modelName));
+      if (named?.size === 1) pairs = [...named.values()];
+    }
+    if (!pairs) return result;
 
     if (family === 'Android') {
       const device = field(signals.androidDevice)?.toLowerCase();
@@ -52,7 +76,7 @@ export function createDetector(options) {
       }
     } else if (pairs.length && pairs.every(([brand]) => brand === pairs[0][0])) {
       result.brand = pairs[0][0];
-      result.label = modelLabel(result.brand, code);
+      result.label = modelLabel(result.brand, code ?? id.modelName);
     }
     return result;
   }
@@ -61,7 +85,12 @@ export function createDetector(options) {
     identify,
     fromHeaders: headers => identify(headerSignals(headers)),
     async detect({ appleIdentifier } = {}) {
-      return identify({ ...await browserSignals(), appleIdentifier });
+      const signals = await browserSignals();
+      if (appleIdentifier) {
+        signals.appleIdentifier = appleIdentifier;
+        signals.appleIdentifierSource = 'native';
+      }
+      return identify(signals);
     },
   };
 }

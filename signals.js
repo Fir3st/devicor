@@ -28,11 +28,45 @@ export function appleFamily(name) {
   return 'Apple';
 }
 
+function deviceName(ua) {
+  const value = field(/\bDevice\/([A-Za-z0-9_,]+)/i.exec(ua)?.[1]);
+  return value && /^(?:iPhone|iPad|iPod)/i.test(value) ? value.replace(/_/g, ' ') : null;
+}
+
+function hardwareFromApp(ua) {
+  const value = field(/\bhw\/([A-Za-z]+\d+_\d+)/i.exec(ua)?.[1]);
+  return value ? value.replace('_', ',') : null;
+}
+
+function nativeAppleId() {
+  const doc = globalThis.document;
+  const candidates = [
+    globalThis.__DEVICOR_APPLE_IDENTIFIER__,
+    globalThis.DevicorNative?.appleIdentifier,
+    globalThis.__DEVICOR_DEVICE__?.appleIdentifier,
+    doc?.documentElement?.dataset?.devicorAppleIdentifier,
+    doc?.querySelector?.('meta[name="devicor:apple-identifier"]')?.content,
+  ];
+  for (const value of candidates) {
+    const id = field(value);
+    if (id && (machine.test(id) || appleNumber.test(id))) return id;
+  }
+  return null;
+}
+
 export function identity(s) {
   const ua = String(s.userAgent ?? '').slice(0, 8192);
+  const appUa = /\b(?:Instagram|Barcelona|FBAN|FBAV|FBDV|FB_IAB|MessengerForiOS|Threads)\b/i.test(ua);
+  const source = appUa ? 'app-user-agent' : 'user-agent';
   const native = field(s.appleIdentifier);
   if (native && (machine.test(native) || appleNumber.test(native))) {
-    return { family: appleFamily(native), apple: true, code: native, source: 'native' };
+    return { family: appleFamily(native), apple: true, code: native,
+      source: s.appleIdentifierSource ?? 'native' };
+  }
+  const suppliedName = field(s.modelName);
+  if (suppliedName && /^(?:iPhone|iPad|iPod)/i.test(suppliedName)) {
+    return { family: appleFamily(suppliedName), apple: true, modelName: suppliedName,
+      source: s.modelNameSource ?? 'reported' };
   }
   const fbModel = field(/(?:\[|;)\s*FBDV\/([^;\]]+)/i.exec(ua)?.[1]);
   if (/\bAndroid\b/i.test(ua) || s.platform === 'Android') {
@@ -41,11 +75,21 @@ export function identity(s) {
     return { family: 'Android', code: hint ?? app ?? legacyAndroid(ua), brand,
       source: hint ? 'client-hints' : app ? 'app-user-agent' : 'user-agent' };
   }
+  const appCode = hardwareFromApp(ua);
+  if (appCode && machine.test(appCode)) {
+    return { family: appleFamily(appCode), apple: true, code: appCode, source: 'app-user-agent' };
+  }
+  const appName = deviceName(ua);
+  if (appName) {
+    if (machine.test(appName)) return { family: appleFamily(appName), apple: true, code: appName, source: 'app-user-agent' };
+    return { family: appleFamily(appName), apple: true, modelName: appName, source: 'app-user-agent' };
+  }
   // A machine ID in a model field or UA system comment; never scan arbitrary page text.
   const uaCode = /(?:\(|;\s*|\bDevicor\/)([A-Za-z]+\d+,\d+)(?=[\s;)\]]|$)/i.exec(ua)?.[1];
+  const bareCode = /\b(?:iPhone|iPad|iPod)\d+,\d+\b/i.exec(ua)?.[0];
   const id = fbModel && (machine.test(fbModel) || (appleNumber.test(fbModel) && /\b(?:iPhone|iPad)\b/i.test(ua)))
-    ? fbModel : uaCode && machine.test(uaCode) ? uaCode : null;
-  if (id) return { family: appleFamily(id), apple: true, code: id, source: 'user-agent' };
+    ? fbModel : uaCode && machine.test(uaCode) ? uaCode : bareCode && machine.test(bareCode) ? bareCode : null;
+  if (id) return { family: appleFamily(id), apple: true, code: id, source };
   const families = [[/\biPod\b/i,'iPod'], [/\biPad\b/i,'iPad'], [/\biPhone\b/i,'iPhone'],
     [/\bPlayStation\b/i,'PlayStation'], [/\bXbox\b/i,'Xbox'], [/\bNintendo Switch\b/i,'Nintendo Switch'],
     [/\b(?:GoogleTV|Android TV|SMART-TV|SmartTV|HbbTV)\b/i,'Smart TV'],
@@ -83,8 +127,10 @@ export async function browserSignals() {
   const nav = globalThis.navigator, hints = nav?.userAgentData;
   let high;
   try { high = await hints?.getHighEntropyValues?.(['model', 'formFactors']); } catch { /* May be denied by policy. */ }
+  const appleIdentifier = nativeAppleId();
   return { userAgent: nav?.userAgent, platform: hints?.platform, modelHint: high?.model,
-    mobile: hints?.mobile, formFactors: high?.formFactors, maxTouchPoints: nav?.maxTouchPoints };
+    mobile: hints?.mobile, formFactors: high?.formFactors, maxTouchPoints: nav?.maxTouchPoints,
+    appleIdentifier, appleIdentifierSource: appleIdentifier ? 'native-bridge' : undefined };
 }
 
 // UA Client Hints use HTTP Structured Field strings, not raw UA tokens.
@@ -92,7 +138,11 @@ const unquote = s => /^"((?:[^"\\]|\\["\\])*)"$/.exec(s ?? '')?.[1].replace(/\\(
 export function headerSignals(headers) {
   const get = name => headers.get(name);
   const list = get('sec-ch-ua-form-factors');
+  const appleIdentifier = field(get('x-devicor-apple-identifier'));
+  const modelName = field(get('x-devicor-model'));
   return { userAgent: get('user-agent'), platform: unquote(get('sec-ch-ua-platform')),
     modelHint: unquote(get('sec-ch-ua-model')), mobile: get('sec-ch-ua-mobile') === '?1',
-    formFactors: list?.split(',').map(s => unquote(s.trim())).filter(Boolean) };
+    formFactors: list?.split(',').map(s => unquote(s.trim())).filter(Boolean),
+    appleIdentifier, appleIdentifierSource: appleIdentifier ? 'native-header' : undefined,
+    modelName, modelNameSource: modelName ? 'header' : undefined };
 }
