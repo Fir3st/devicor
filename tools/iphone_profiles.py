@@ -24,10 +24,13 @@ FAST_DISPLAY = {'iPhone 17', 'iPhone Air', 'iPhone Duo'} | {
     f'iPhone {n} Pro{size}' for n in range(13, 19) for size in ('', ' Max')
 }
 AV1_CHIPS = {'A17 Pro', 'A18', 'A18 Pro', 'A19', 'A19 Pro', 'A20 Pro'}
-# Ordinal proxy, not probabilities: TelemetryDeck's October 2026 app survey
-# and Counterpoint's 2024–2025 annual sales reports (the order is not their data).
-MODEL_ORDER = ['iPhone 13', 'iPhone 17 Pro', 'iPhone 17', 'iPhone 17 Pro Max',
-               'iPhone 16', 'iPhone 15', 'iPhone 14', 'iPhone 15 Pro Max', 'iPhone 15 Pro']
+# Metal Feature Set Tables: BC textures on iOS require Apple9 or later.
+BC_TEXTURE_CHIPS = {'A17 Pro', 'A18', 'A18 Pro', 'A19', 'A19 Pro'}
+PRE_AV1_BC_CHIP = re.compile(r'A(?:[4-9]|1[0-6])X?|Samsung S5L\d+')
+# Ordinal proxy from the 2026-10-26 week of TelemetryDeck's public iPhone survey CSV.
+# Models outside its top ten aren't assigned a market share.
+MODEL_ORDER = ['iPhone 13', 'iPhone 17 Pro', 'iPhone 17', 'iPhone 17 Pro Max', 'iPhone 15',
+               'iPhone 16 Pro', 'iPhone 16', 'iPhone 16 Pro Max', 'iPhone 14', 'iPhone 15 Pro']
 
 
 def product_name(name):
@@ -94,17 +97,15 @@ def iphone_page(devices, html):
         first = min(dates)
         chips = {item.get('soc') for item in products}
         chip = chips.pop() if len(chips) == 1 else None
-        av1 = None
-        if chip in AV1_CHIPS:
-            av1 = True
-        elif chip and re.fullmatch(r'A(?:[4-9]|1[0-6])X?|Samsung S5L\d+', chip):
-            av1 = False
+        fallback_support = False if chip and PRE_AV1_BC_CHIP.fullmatch(chip) else None
+        av1 = True if chip in AV1_CHIPS else fallback_support
+        bc = True if chip in BC_TEXTURE_CHIPS else fallback_support
         # The release calendar gives a lower bound, even for models shipped after its last entry.
         minimum = max((version for date, version in IOS_RELEASES if date <= first), default=1)
         last = next((n for n, names in LAST_IOS.items() if name in names), None)
         fast = name in FAST_DISPLAY if first <= '2026-11-30' else None  # Specs reviewed through this date.
         profiles[name] = dict(displays=sorted(modes), released=first, ios=[minimum, last], chip=chip,
-                              av1=av1, fast=fast)
+                              av1=av1, bc=bc, fast=fast)
 
     if (len(profiles) < 50 or any((393, 852, 3, 'standard') not in profiles.get(name, {}).get('displays', [])
             for name in ('iPhone 14 Pro', 'iPhone 15', 'iPhone 15 Pro', 'iPhone 16'))):

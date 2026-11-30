@@ -51,7 +51,7 @@ for (const [av1, hz, model, confidence] of [
   [false, 120, 'iPhone 14 Pro', 'medium'],
   [true, 120, 'iPhone 15 Pro', 'medium'],
   [true, 60, 'iPhone 16', 'low'],
-  [undefined, 60, 'iPhone 16', 'low'],
+  [undefined, 60, 'iPhone 15', 'low'],
 ]) {
   test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → one estimated ${model}`, async t => {
     const api = await serve(t, staticPage);
@@ -91,14 +91,19 @@ test('mismatched displays and first-visit catalog failures do not fabricate a mo
   assert.equal(offline.model, null);
 });
 
-test('detect reads Safari screen, AV1, and frame cadence without an installed bridge', async t => {
-  const api = await serve(t, staticPage);
-  t.mock.getter(globalThis, 'navigator', () => ({ userAgent: phone.userAgent }));
+function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, mediaCapabilities, gpu } = {}) {
+  t.mock.getter(globalThis, 'navigator', () => ({ userAgent, mediaCapabilities, gpu }));
   let time = 0;
   let interval = 1000 / 60;
   for (const [name, value] of Object.entries({
-    document: { visibilityState: 'visible', createElement: name => name === 'video'
-      ? { canPlayType: mime => mime.includes('avc1') ? 'probably' : '' } : { getContext: () => null } },
+    document: { visibilityState: 'visible', createElement: name => name === 'video' ? {
+      canPlayType: mime => {
+        if (mime.includes('avc1')) return 'probably';
+        if (mime.includes('vp09')) return webm === null ? '' : 'probably';
+        if (mime.includes('av01')) return mime.startsWith('video/webm') ? webm ?? '' : mp4;
+        return '';
+      },
+    } : { getContext: () => null } },
     screen: { width: 393, height: 852 }, devicePixelRatio: 3,
     requestAnimationFrame: callback => { queueMicrotask(() => callback(time += interval)); return 1; },
     cancelAnimationFrame: () => {},
@@ -107,14 +112,87 @@ test('detect reads Safari screen, AV1, and frame cadence without an installed br
     Object.defineProperty(globalThis, name, { configurable: true, value });
     t.after(() => { if (prev) Object.defineProperty(globalThis, name, prev); else delete globalThis[name]; });
   }
+  return hz => { interval = 1000 / hz; };
+}
+
+test('detect reads Safari screen, AV1, and frame cadence without an installed bridge', async t => {
+  const api = await serve(t, staticPage);
+  const setCadence = phoneBrowser(t);
   const { detect } = createDetector({ ...api, storage: null });
   assert.equal((await detect()).label, 'iPhone 15');
-  interval = 1000 / 120;
+  setCadence(120);
   const fast = await detect();
   assert.equal(fast.label, 'iPhone 14 Pro');
-  assert.deepEqual(fast.estimate.evidence, ['screen', 'av1', 'refresh-rate']);
+  assert.ok(fast.estimate.evidence.includes('av1'));
+  assert.ok(fast.estimate.evidence.includes('refresh-rate'));
   assert.deepEqual(api.requests, ['/iphone.json']);
 });
+
+for (const [gpuBc, mp4, supported, expected] of [
+  [false, 'probably', true, 'iPhone 15'],
+  [true, '', false, 'iPhone 16'],
+]) {
+  test(`Safari WebGPU BC=${gpuBc} distinguishes ${expected} even when the codec report disagrees`, async t => {
+    const api = await serve(t, staticPage);
+    phoneBrowser(t, { mp4, mediaCapabilities: { decodingInfo: async () => ({ supported, powerEfficient: supported }) },
+      gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false }, features: new Set([
+        'texture-compression-astc', ...(gpuBc ? ['texture-compression-bc'] : []),
+      ]) }) } });
+    const device = await createDetector({ ...api, storage: null }).detect();
+    assert.equal(device.model, expected);
+    assert.ok(device.estimate.evidence.includes('gpu-bc'));
+    assert.ok(device.estimate.evidence.includes('signal-conflict'));
+    assert.equal(device.estimate.confidence, 'low');
+    assert.equal(device.estimate.observed.gpuBc, gpuBc);
+  });
+}
+
+test('a bare MP4 probably response is not hardware AV1 support', async t => {
+  const api = await serve(t, staticPage);
+  phoneBrowser(t, { mp4: 'probably', mediaCapabilities: { decodingInfo: async () => ({ supported: true, powerEfficient: false }) } });
+  const device = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(device.model, 'iPhone 15');
+  assert.ok(device.estimate.evidence.includes('usage-prior'));
+  assert.equal(device.estimate.observed.av1, null);
+});
+
+test('WebKit AV1 in controlled WebM distinguishes the 15 Pro even if MP4 is unavailable', async t => {
+  const api = await serve(t, staticPage);
+  phoneBrowser(t, { webm: 'probably' })(120);
+  const device = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(device.model, 'iPhone 15 Pro');
+  assert.equal(device.estimate.observed.av1Webm, 'probably');
+  assert.equal(device.estimate.observed.frameHz, 120);
+});
+
+test('an Apple fallback adapter cannot rule out BC support', async t => {
+  const api = await serve(t, staticPage);
+  phoneBrowser(t, { webm: 'probably', gpu: { requestAdapter: async () => ({
+    info: { vendor: 'apple', isFallbackAdapter: true }, features: new Set(['texture-compression-astc']),
+  }) } });
+  const device = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(device.model, 'iPhone 16');
+  assert.equal(device.estimate.observed.gpuBc, null);
+  assert.ok(device.estimate.evidence.includes('av1'));
+});
+
+for (const [mode, handler, model, status] of [
+  ['online', staticPage, 'iPhone 15', 'current'],
+  ['offline', () => null, 'iPhone 16', 'stale'],
+]) {
+  test(`pre-BC browser cache: refresh on upgrade, or fall back as stale (${mode})`, async t => {
+    const api = await serve(t, handler);
+    const old = JSON.parse(await staticPage('/iphone.json'));
+    old.salesOrder = ['iPhone 16', 'iPhone 15'];
+    for (const profile of Object.values(old.entries)) delete profile.bc;
+    const records = new Map([[`devicor:1:${api.catalogURL}iphone.json`, JSON.stringify({ checkedAt: Date.now(), doc: old })]]);
+    const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value) };
+    const result = await createDetector({ ...api, storage }).identify(phone);
+    assert.equal(result.model, model);
+    assert.equal(result.catalogStatus, status);
+    assert.deepEqual(api.requests, ['/iphone.json']);
+  });
+}
 
 test('new display profiles take effect without new JS; invalid refresh retains the valid profile', async t => {
   const base = JSON.parse(await staticPage('/iphone.json'));

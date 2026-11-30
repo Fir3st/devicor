@@ -1,5 +1,6 @@
 const DAY = 86_400_000;
 const MAX_BYTES = 512 * 1024;
+const IPHONE_PROFILE_VERSION = 2;
 
 export function androidPart(key) {
   let h = 2166136261;
@@ -25,7 +26,8 @@ function validPage(doc, part) {
         typeof p.released === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.released) &&
         Array.isArray(p.ios) && p.ios.length === 2 && Number.isInteger(p.ios[0]) && p.ios[0] > 0 &&
         (p.ios[1] === null || (Number.isInteger(p.ios[1]) && p.ios[1] >= p.ios[0])) &&
-        (p.chip === null || typeof p.chip === 'string') && [p.av1, p.fast].every(v => v === null || typeof v === 'boolean'));
+        (p.chip === null || typeof p.chip === 'string') &&
+        [p.av1, p.fast, p.bc ?? null].every(v => v === null || typeof v === 'boolean'));
   }
   return rows.length > 0 && rows.every(pairs => Array.isArray(pairs) && pairs.length > 0 &&
     pairs.every(p => Array.isArray(p) && p.length === 2 && p.every(s => typeof s === 'string' && s.trim())));
@@ -83,12 +85,15 @@ export function catalogReader({ catalogURL = new URL('./catalog/', import.meta.u
     const last = cached(url, part);
     const now = Date.now();
     const age = now - (last?.checkedAt ?? 0);
-    if (last && age >= 0 && age < refreshAfterMs) return { doc: last.doc, status: 'current' };
+    // Revalidate pre-BC profiles once after upgrade, but keep them as an offline fallback.
+    const currentFormat = part !== 'iphone' || last?.profileVersion === IPHONE_PROFILE_VERSION;
+    if (last && currentFormat && age >= 0 && age < refreshAfterMs) return { doc: last.doc, status: 'current' };
     if (now >= (retryAt.get(url) ?? 0)) {
       try {
         const doc = await download(url, part);
         if (last && doc.revision < last.doc.revision) throw Error('Older revision');
         const record = { checkedAt: Date.now(), doc };
+        if (part === 'iphone') record.profileVersion = IPHONE_PROFILE_VERSION;
         memory.set(url, record);
         try { storage?.setItem('devicor:1:' + url, JSON.stringify(record)); } catch { /* memory still works */ }
         retryAt.delete(url);

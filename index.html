@@ -44,7 +44,15 @@
     <p id="note" hidden>Not enough browser data to estimate a model.</p>
     <details>
       <summary>Signals</summary>
-      <dl><dt>User agent</dt><dd id="ua"></dd><dt>Screen</dt><dd id="screen"></dd><dt>Basis</dt><dd id="source"></dd></dl>
+      <dl>
+        <dt>Screen</dt><dd id="screen"></dd>
+        <dt>Basis</dt><dd id="source"></dd>
+        <dt>GPU</dt><dd id="gpu">—</dd>
+        <dt>AV1 video</dt><dd id="codec">—</dd>
+        <dt>Frame cadence</dt><dd id="cadence">—</dd>
+        <dt>Catalog</dt><dd id="catalog">—</dd>
+        <dt>User agent</dt><dd id="ua"></dd>
+      </dl>
     </details>
     <noscript>Enable JavaScript to detect your device.</noscript>
   </section>
@@ -72,17 +80,29 @@ console.log(label, match); // iPhone 15, estimated</code></pre>
   const ua = document.querySelector('#ua');
   const screenLine = document.querySelector('#screen');
   const source = document.querySelector('#source');
+  const gpu = document.querySelector('#gpu');
+  const codec = document.querySelector('#codec');
+  const cadence = document.querySelector('#cadence');
+  const catalog = document.querySelector('#catalog');
   const form = document.querySelector('#lookup-form');
   const input = document.querySelector('#identifier');
   const lookup = document.querySelector('#lookup');
   const { createDetector } = await import('./devicor.js');
   const detector = createDetector();
+  const support = value => value === true ? 'Yes' : value === false ? 'No' : 'Unknown';
+  const playback = value => value === '' ? 'no' : value ?? 'not checked';
 
   function show(device) {
     label.textContent = device.label;
     meta.textContent = device.estimate ? `Estimated · ${device.estimate.confidence} confidence` : `Type: ${device.deviceType} · Match: ${device.match}`;
     note.hidden = !(device.family === 'iPhone' && device.match === 'family');
     source.textContent = device.estimate?.evidence.join(' · ') ?? device.source ?? '—';
+    const observed = device.estimate?.observed;
+    gpu.textContent = observed ? `WebGPU BC: ${support(observed.gpuBc)}${observed.chip ? ` · ${observed.chip}` : ''}` : '—';
+    codec.textContent = observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +
+      (observed.av1Media ? ` · Media Capabilities: ${observed.av1Media}` : '') : '—';
+    cadence.textContent = observed?.frameHz != null ? `${observed.frameHz} fps observed` : '—';
+    catalog.textContent = device.catalogRevision ? `${device.catalogRevision} · ${device.catalogStatus}` : '—';
   }
 
   function environment() {
@@ -96,6 +116,7 @@ console.log(label, match); // iPhone 15, estimated</code></pre>
     label.textContent = 'Detecting…';
     meta.textContent = '';
     note.hidden = true;
+    environment();
     try {
       const device = await detector.detect();
       if (current === runNumber) show(device);
@@ -121,7 +142,6 @@ console.log(label, match); // iPhone 15, estimated</code></pre>
   button.addEventListener('click', run);
   let runNumber = 0;
   document.documentElement.addEventListener('devicor:bridge-ready', run);
-  environment();
   run();
 
   // Optional model lookup links never override the live result above.
