@@ -17,15 +17,15 @@ async function serve(t, handler) {
   return { catalogURL: `http://127.0.0.1:${server.address().port}/`, requests };
 }
 
-const staticPage = path => /^\/(apple|android-[0-3][0-9a-f])\.json$/.test(path)
+const staticPage = path => /^\/(apple|iphone|android-[0-3][0-9a-f])\.json$/.test(path)
   ? readFile(new URL('../catalog' + path, import.meta.url)) : null;
-const safari = major => `Mozilla/5.0 (iPhone; CPU iPhone OS ${major}_6 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1`;
-const phone = { userAgent: safari(18), width: 393, height: 852, dpr: 3 };
+const safari = (os, version = os) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os}_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version}.0 Mobile/15E148 Safari/604.1`;
+const phone = { userAgent: safari(18, 26), width: 393, height: 852, dpr: 3 };
 const reduced = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36';
 
-test('Safari: common screen returns one supported label without a catalog request', async t => {
+test('Safari: estimates can be disabled without a catalog request', async t => {
   const api = await serve(t, staticPage);
-  const { identify } = createDetector(api);
+  const { identify } = createDetector({ ...api, estimateIPhone: false });
   const r = await identify({ ...phone, width: 852, height: 393 });
   assert.equal(r.family, 'iPhone');
   assert.equal(r.model, null);
@@ -36,16 +36,107 @@ test('Safari: common screen returns one supported label without a catalog reques
   assert.deepEqual(api.requests, []);
 });
 
-test('even the former singleton screen+OS estimate does not become a reported model', async t => {
-  const { identify } = createDetector(await serve(t, staticPage));
+test('iOS compatibility selects an older model and accounts for the frozen UA on new iPhones', async t => {
+  const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 18 Pro', 'iPhone 17'] });
   const old = await identify({ ...phone, userAgent: safari(16) });
-  assert.equal(old.label, 'iPhone');
-  assert.equal(old.model, null);
-  assert.equal(old.catalogStatus, 'unused');
+  assert.equal(old.label, 'iPhone 14 Pro');
+  assert.equal(old.match, 'estimated');
+  assert.ok(old.estimate.evidence.includes('ios'));
+  const modern = await identify({ ...phone, width: 402, height: 874 });
+  assert.equal(modern.label, 'iPhone 17');
+});
+
+for (const [av1, hz, model, confidence] of [
+  [false, 60, 'iPhone 15', 'low'],
+  [false, 120, 'iPhone 14 Pro', 'medium'],
+  [true, 120, 'iPhone 15 Pro', 'medium'],
+  [true, 60, 'iPhone 16', 'low'],
+  [undefined, 60, 'iPhone 16', 'low'],
+]) {
+  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → one estimated ${model}`, async t => {
+    const api = await serve(t, staticPage);
+    const { identify } = createDetector(api);
+    const r = await identify({ ...phone, width: 852, height: 393, av1, refreshHz: hz });
+    assert.equal(r.label, model);
+    assert.equal(r.model, model);
+    assert.equal(r.modelCode, null);
+    assert.equal(r.match, 'estimated');
+    assert.equal(r.estimate.confidence, confidence);
+    assert.equal('candidates' in r, false);
+    assert.deepEqual(api.requests, ['/iphone.json']);
+  });
+}
+
+test('device chip overrides the prior and display zoom still yields a model', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const exactSize = await identify({ ...phone, chip: 'A17 Pro' });
+  assert.equal(exactSize.label, 'iPhone 15 Pro');
+  const zoom = await identify({ ...phone, width: 320, height: 693, chip: 'A17 Pro' });
+  assert.equal(zoom.model, 'iPhone 15 Pro');
+  assert.ok(zoom.estimate.evidence.includes('display-zoom'));
+});
+
+test('site model ordering breaks a tie but cannot override a hardware signal', async t => {
+  const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 14 Pro'] });
+  assert.equal((await identify({ ...phone, av1: false })).model, 'iPhone 14 Pro');
+  assert.equal((await identify({ ...phone, av1: true })).model, 'iPhone 16');
+});
+
+test('mismatched displays and first-visit catalog failures do not fabricate a model', async t => {
+  const api = await serve(t, staticPage);
+  assert.equal((await createDetector(api).identify({ ...phone, width: 393, height: 810 })).match, 'family');
+  const offline = await createDetector(await serve(t, () => null)).identify(phone);
+  assert.equal(offline.catalogStatus, 'unavailable');
+  assert.equal(offline.label, 'iPhone');
+  assert.equal(offline.model, null);
+});
+
+test('detect reads Safari screen, AV1, and frame cadence without an installed bridge', async t => {
+  const api = await serve(t, staticPage);
+  t.mock.getter(globalThis, 'navigator', () => ({ userAgent: phone.userAgent }));
+  let time = 0;
+  let interval = 1000 / 60;
+  for (const [name, value] of Object.entries({
+    document: { visibilityState: 'visible', createElement: name => name === 'video'
+      ? { canPlayType: mime => mime.includes('avc1') ? 'probably' : '' } : { getContext: () => null } },
+    screen: { width: 393, height: 852 }, devicePixelRatio: 3,
+    requestAnimationFrame: callback => { queueMicrotask(() => callback(time += interval)); return 1; },
+    cancelAnimationFrame: () => {},
+  })) {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { if (prev) Object.defineProperty(globalThis, name, prev); else delete globalThis[name]; });
+  }
+  const { detect } = createDetector({ ...api, storage: null });
+  assert.equal((await detect()).label, 'iPhone 15');
+  interval = 1000 / 120;
+  const fast = await detect();
+  assert.equal(fast.label, 'iPhone 14 Pro');
+  assert.deepEqual(fast.estimate.evidence, ['screen', 'av1', 'refresh-rate']);
+  assert.deepEqual(api.requests, ['/iphone.json']);
+});
+
+test('new display profiles take effect without new JS; invalid refresh retains the valid profile', async t => {
+  const base = JSON.parse(await staticPage('/iphone.json'));
+  let page = { ...base, revision: 1 };
+  const api = await serve(t, path => path === '/iphone.json' ? JSON.stringify(page) : null);
+  const { identify } = createDetector({ ...api, refreshAfterMs: 0 });
+  const novel = { ...phone, width: 460, height: 980 };
+  assert.equal((await identify(novel)).model, null);
+  const future = { displays: [[460, 980, 3, 'standard']], released: '2026-11-30', ios: [26, null], chip: null,
+    av1: null, fast: null };
+  page = { ...base, revision: 2, entries: { ...base.entries, 'iPhone Catalog Test': future } };
+  assert.equal((await identify(novel)).model, 'iPhone Catalog Test');
+  page = { ...page, revision: 3, entries: { ...page.entries, 'iPhone Catalog Test': { ...future, displays: [[]] } } };
+  const cached = await identify(novel);
+  assert.equal(cached.model, 'iPhone Catalog Test');
+  assert.equal(cached.catalogStatus, 'stale');
+  assert.equal(cached.catalogRevision, 2);
 });
 
 test('hardware identifier takes precedence over screen; unknown identifier stays unknown', async t => {
-  const { identify } = createDetector(await serve(t, staticPage));
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
   const explicit = await identify({ ...phone, appleIdentifier: 'iPhone15,2', width: 320 });
   assert.equal(explicit.model, 'iPhone 14 Pro');
   assert.equal(explicit.source, 'native');
@@ -55,6 +146,7 @@ test('hardware identifier takes precedence over screen; unknown identifier stays
   assert.equal(newer.modelCode, 'iPhone99,1');
   assert.equal(newer.label, 'iPhone99,1');
   assert.equal(newer.match, 'code');
+  assert.deepEqual(api.requests, ['/apple.json']);
 });
 
 test('iPad desktop mode is not inferred from dimensions alone', async t => {

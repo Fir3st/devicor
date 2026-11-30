@@ -37,36 +37,32 @@
 </style>
 <main>
   <header><h1>Devicor</h1><a href="https://github.com/Fir3st/devicor">GitHub ↗</a></header>
-  <p>Devicor reads the device model reported by your browser. If the model is hidden, it returns the available device code, family or type.</p>
+  <p>Devicor identifies your device model in the browser. On iPhone it picks one best estimate when the model isn't reported.</p>
   <section aria-labelledby="live">
     <div class="row"><h2 id="live">Your device</h2><button id="run" type="button" hidden>Run again</button></div>
     <div role="status" aria-live="polite" aria-atomic="true"><div id="label"></div><div id="meta"></div></div>
-    <p id="note" hidden>iOS browsers do not expose the iPhone model. <a href="https://github.com/Fir3st/devicor#exact-iphone-model">Exact model options</a></p>
+    <p id="note" hidden>Not enough browser data to estimate a model.</p>
     <details>
       <summary>Signals</summary>
-      <dl><dt>User agent</dt><dd id="ua"></dd><dt>Screen</dt><dd id="screen"></dd><dt>Source</dt><dd id="source"></dd></dl>
+      <dl><dt>User agent</dt><dd id="ua"></dd><dt>Screen</dt><dd id="screen"></dd><dt>Basis</dt><dd id="source"></dd></dl>
     </details>
     <noscript>Enable JavaScript to detect your device.</noscript>
   </section>
-  <section aria-labelledby="lookup-title">
-    <h2 id="lookup-title">Test an Apple identifier</h2>
+  <section aria-labelledby="example"><h2 id="example">Example</h2>
+<pre><code>import { detectDevice } from './devicor.js';
+
+const { label, match } = await detectDevice();
+console.log(label, match); // iPhone 15, estimated</code></pre>
+  </section>
+  <details>
+    <summary>Test an Apple identifier</summary>
     <form id="lookup-form">
       <label for="identifier" class="sr-only">Apple identifier</label>
       <input id="identifier" name="identifier" value="iPhone15,4" autocomplete="off" spellcheck="false" placeholder="iPhone15,4 or A3090">
       <button class="primary" type="submit">Look up</button>
     </form>
     <p id="lookup" role="status" aria-live="polite"></p>
-  </section>
-  <section aria-labelledby="example"><h2 id="example">Example</h2>
-<pre><code>import { detectDevice } from './devicor.js';
-
-const device = await detectDevice();
-console.log(device.label); // iPhone
-
-// In your native app, pass the hardware identifier:
-const exact = await detectDevice({ appleIdentifier: 'iPhone15,4' });
-console.log(exact.label); // iPhone 15</code></pre>
-  </section>
+  </details>
 </main>
 <script type="module">
   const button = document.querySelector('#run');
@@ -84,9 +80,9 @@ console.log(exact.label); // iPhone 15</code></pre>
 
   function show(device) {
     label.textContent = device.label;
-    meta.textContent = `Type: ${device.deviceType} · Match: ${device.match}`;
+    meta.textContent = device.estimate ? `Estimated · ${device.estimate.confidence} confidence` : `Type: ${device.deviceType} · Match: ${device.match}`;
     note.hidden = !(device.family === 'iPhone' && device.match === 'family');
-    source.textContent = device.source ?? '—';
+    source.textContent = device.estimate?.evidence.join(' · ') ?? device.source ?? '—';
   }
 
   function environment() {
@@ -95,17 +91,21 @@ console.log(exact.label); // iPhone 15</code></pre>
   }
 
   async function run() {
+    const current = ++runNumber;
     button.disabled = true;
     label.textContent = 'Detecting…';
     meta.textContent = '';
+    note.hidden = true;
     try {
-      show(await detector.detect());
+      const device = await detector.detect();
+      if (current === runNumber) show(device);
     } catch {
-      label.textContent = 'Detection unavailable';
+      if (current === runNumber) label.textContent = 'Detection unavailable';
     } finally {
-      button.hidden = false;
-      button.disabled = false;
-      environment();
+      if (current === runNumber) {
+        button.hidden = false;
+        button.disabled = false;
+      }
     }
   }
 
@@ -119,15 +119,17 @@ console.log(exact.label); // iPhone 15</code></pre>
   });
 
   button.addEventListener('click', run);
+  let runNumber = 0;
+  document.documentElement.addEventListener('devicor:bridge-ready', run);
+  environment();
+  run();
+
+  // Optional model lookup links never override the live result above.
   const declared = new URLSearchParams(location.search).get('model');
-  document.documentElement.addEventListener('devicor:bridge-ready', () => {
-    if (!declared) run();
-  });
   if (declared) {
-    show(await detector.identify({ modelName: declared, modelNameSource: 'shortcut' }));
-    environment();
-  } else {
-    run();
+    form.closest('details').open = true;
+    const lookupResult = await detector.identify({ modelName: declared, modelNameSource: 'shortcut' });
+    lookup.textContent = lookupResult.model ? `Supplied model: ${lookupResult.label}` : 'No matching Apple model.';
   }
 </script>
 </html>

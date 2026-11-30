@@ -29,7 +29,7 @@ If you need only your own device and do not want to build an extension:
 4. Add **Open URLs** with `https://fir3st.github.io/devicor/?model=[URL Encoded Text]`.
 5. Run it from the Share Sheet or a Home Screen shortcut.
 
-The demo reads `?model=`, maps the reported model through the catalog, and shows it with `source: shortcut`. This is a user-declared value, not passive detection. It requires one tap each time.
+The demo reads `?model=` and shows the supplied model in the lookup section, separately from live detection. This is a user-declared value, not passive detection. The browser's built-in estimate requires no Shortcut.
 
 ## Native app alternative
 

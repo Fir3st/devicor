@@ -1,4 +1,5 @@
 import { androidPart, catalogReader } from './catalog-store.js';
+import { estimatePhone, phoneDisplay } from './iphone-estimate.js';
 import { appleFamily, bridgePending, browserSignals, deviceType, field, headerSignals, identity,
   waitForNativeAppleId } from './signals.js';
 
@@ -27,10 +28,11 @@ function appleNameIndex(doc) {
   return index;
 }
 
-export function createDetector(options) {
+export function createDetector({ estimateIPhone = true, iphoneOrder = [], ...options } = {}) {
   const read = catalogReader(options);
+  const order = Array.isArray(iphoneOrder) ? iphoneOrder.filter(name => typeof name === 'string') : [];
 
-  async function identify(signals = {}) {
+  async function resolve(signals, probe) {
     const id = identity(signals);
     const code = id.code ?? null;
     const family = id.family;
@@ -41,7 +43,21 @@ export function createDetector(options) {
       family, brand: isApple ? 'Apple' : null, model: null, modelCode: code,
       match: code ? 'code' : family ? 'family' : type !== 'unknown' ? 'type' : 'unknown',
       source: id.source ?? (type !== 'unknown' ? 'form-factor' : null), catalogStatus: 'unused', catalogRevision: null };
-    if ((!code && !id.modelName) || (!id.apple && family !== 'Android')) return result;
+    if (!code && !id.modelName) {
+      if (!estimateIPhone || (family !== 'iPhone' && !(family === 'Apple' && signals.maxTouchPoints > 1 &&
+          /\bMacintosh\b/.test(signals.userAgent)))) return result;
+      const display = phoneDisplay(signals);
+      if (!display) return result;
+      const { doc, status } = await read('iphone');
+      result.catalogStatus = status;
+      result.catalogRevision = doc?.revision ?? null;
+      const estimate = doc && await estimatePhone(doc, display, signals, probe, order);
+      if (!estimate) return result;
+      const { model, ...basis } = estimate;
+      return { ...result, label: model, model, family: 'iPhone', brand: 'Apple', deviceType: 'phone',
+        match: 'estimated', source: 'iphone-profile', estimate: basis };
+    }
+    if (!id.apple && family !== 'Android') return result;
 
     const key = code?.toLowerCase() ?? null;
     const { doc, status } = await read(id.apple ? 'apple' : androidPart(key));
@@ -83,8 +99,8 @@ export function createDetector(options) {
   }
 
   return {
-    identify,
-    fromHeaders: headers => identify(headerSignals(headers)),
+    identify: (signals = {}) => resolve(signals, false),
+    fromHeaders: headers => resolve(headerSignals(headers), false),
     async detect({ appleIdentifier } = {}) {
       const signals = await browserSignals();
       if (appleIdentifier) {
@@ -97,7 +113,7 @@ export function createDetector(options) {
           signals.appleIdentifierSource = 'safari-extension';
         }
       }
-      return identify(signals);
+      return resolve(signals, true);
     },
   };
 }

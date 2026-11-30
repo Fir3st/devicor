@@ -16,6 +16,17 @@ function validPage(doc, part) {
   if (doc?.schema !== 1 || doc.part !== part || !Number.isSafeInteger(doc.revision) || doc.revision < 1 ||
       !doc.entries || typeof doc.entries !== 'object' || Array.isArray(doc.entries)) return false;
   const rows = Object.values(doc.entries);
+  if (part === 'iphone') {
+    return rows.length > 0 && rows.length <= 300 && Array.isArray(doc.salesOrder) &&
+      doc.salesOrder.length <= rows.length && doc.salesOrder.every(name => typeof name === 'string' && Object.hasOwn(doc.entries, name)) &&
+      rows.every(p => p && Array.isArray(p.displays) && p.displays.length > 0 && p.displays.length <= 12 &&
+        p.displays.every(m => Array.isArray(m) && m.length === 4 && m.slice(0, 3).every(n => Number.isFinite(n) && n > 0) &&
+          m[0] <= m[1] && (m[3] === 'standard' || m[3] === 'scaled')) &&
+        typeof p.released === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.released) &&
+        Array.isArray(p.ios) && p.ios.length === 2 && Number.isInteger(p.ios[0]) && p.ios[0] > 0 &&
+        (p.ios[1] === null || (Number.isInteger(p.ios[1]) && p.ios[1] >= p.ios[0])) &&
+        (p.chip === null || typeof p.chip === 'string') && [p.av1, p.fast].every(v => v === null || typeof v === 'boolean'));
+  }
   return rows.length > 0 && rows.every(pairs => Array.isArray(pairs) && pairs.length > 0 &&
     pairs.every(p => Array.isArray(p) && p.length === 2 && p.every(s => typeof s === 'string' && s.trim())));
 }

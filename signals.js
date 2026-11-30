@@ -148,7 +148,8 @@ export async function browserSignals() {
   const appleIdentifier = nativeAppleId();
   return { userAgent: nav?.userAgent, platform: hints?.platform, modelHint: high?.model,
     mobile: hints?.mobile, formFactors: high?.formFactors, maxTouchPoints: nav?.maxTouchPoints,
-    appleIdentifier, appleIdentifierSource: appleIdentifier ? 'native-bridge' : undefined };
+    appleIdentifier, appleIdentifierSource: appleIdentifier ? 'native-bridge' : undefined,
+    width: globalThis.screen?.width, height: globalThis.screen?.height, dpr: globalThis.devicePixelRatio };
 }
 
 // UA Client Hints use HTTP Structured Field strings, not raw UA tokens.

@@ -1,12 +1,12 @@
 # Devicor
 
-Devicor translates a device identifier into a model name, such as `SM-S918B` → **Samsung Galaxy S23 Ultra**. When the browser withholds the model, it returns one supported label instead of guessing from screen dimensions.
+Devicor returns one device model from the browser. It uses reported identifiers first and estimates the most likely iPhone model when Safari hides the identifier. Visitors don't need to install anything or grant permissions.
 
 **[Try it on your device](https://fir3st.github.io/devicor/)**
 
 ## Browser usage
 
-Copy `devicor.js`, `signals.js`, `catalog-store.js`, and the `catalog/` directory to the same directory on your HTTPS site. No build step, API key, or runtime dependencies are required.
+Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, and the `catalog/` directory to the same directory on your HTTPS site. Deploy the four modules and catalog together. No build step, API key, or runtime dependencies are required.
 
 ```html
 <script type="module">
@@ -23,60 +23,34 @@ Copy `devicor.js`, `signals.js`, `catalog-store.js`, and the `catalog/` director
 | Facebook or Messenger `FBDV/iPhone15,4` | `iPhone 15` | `reported` |
 | Instagram or Threads `(iPhone15,4; ...)` | `iPhone 15` | `reported` |
 | Native app bridge `__DEVICOR_APPLE_IDENTIFIER__` | `iPhone 15` | `reported` |
-| Standard iPhone Safari user agent | `iPhone` | `family` |
+| Safari, 393 × 852 CSS px at DPR 3, no AV1, no measured fast refresh | `iPhone 15` | `estimated` |
+| Same display and no AV1, measured 120 Hz | `iPhone 14 Pro` | `estimated` |
 | Android model `SM-S918B` | `Samsung Galaxy S23 Ultra` | `reported` |
 | Android model `M10` and brand `AOC` | `AOC M10c` | `reported` |
 | Android model `M10` alone | `M10` | `code` |
 
-Use `label` for display. For **model-level analytics**, count only `match === 'reported'`: it means the reported identifier maps to one catalog entry, not that the physical device was authenticated. Other match levels are `code`, `family`, `type`, and `unknown`.
+Use `label` for display. For **model-level analytics**, keep `estimated` and `reported` separate. `reported` means a supplied identifier or model name maps to one catalog entry, not that the physical device was authenticated. Other match levels are `code`, `family`, `type`, and `unknown`.
+
+## How iPhone estimation works
+
+1. Match `screen.width`, `screen.height`, and DPR against standard and Display Zoom modes, in either orientation. Use iOS compatibility to rule out models that could not run the reported version; use Safari's browser version where the iOS token is frozen.
+2. Use an explicitly named Apple chip from WebGL if available. On Mobile Safari 17+, compare hardware-dependent AV1 video support. Observe a brief run of animation frames when fast refresh could distinguish models. A measured fast rate is evidence; Safari's often-capped 60 Hz is **not** evidence against ProMotion.
+3. Prefer an exact screen size over a near match, and standard display over Display Zoom among otherwise equal matches. Break remaining ties with the configured or bundled model order, then release date. The bundled order is a sales/usage proxy, not your visitors' measured distribution.
+
+`estimate.confidence` is `medium` for a single compatible catalog model with an exact screen size and `low` for a tie-break, near match, or conflicting optional observations. These are evidence grades, **not measured probabilities**. `estimate.evidence` explains the choice without exposing a list of other models. A 60 Hz iPhone 14 Pro in Safari can still be labeled `iPhone 15` if the available signals are identical. A missing compatible profile falls back to the known device family; it does not guess a random phone.
+
+You can pass `iphoneOrder: ['iPhone 14 Pro', 'iPhone 15']` to `createDetector()` **if that ordering reflects your audience's independently measured usage**. It only breaks unresolved ties. `estimateIPhone: false` preserves reported-only behavior. `identify()` accepts captured `width`, `height`, `dpr`, `chip` (such as `A16`), `av1` (boolean), and `refreshHz`; only `detect()` performs the browser probes.
+
+### Research and data
+
+- [detect-apple-device](https://github.com/gormlabenz/detect-apple-device) is an open-source example of screen matching. [iOS Resolution](https://www.ios-resolution.com/) supplies logical display modes; [AppleDB](https://github.com/littlebyteorg/appledb/blob/main/API.md) supplies model names, release dates and chips. OS compatibility is checked against [iOS Ref](https://iosref.com/ios).
+- WebKit documents [hardware-dependent AV1](https://webkit.org/blog/14445/webkit-features-in-safari-17-0/#av1), [the iOS version freeze](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/#update-to-ua-string), and [the 60 Hz cap](https://bugs.webkit.org/show_bug.cgi?id=294338). Its [WebGPU adapter fields](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/WebGPU/GPUAdapterInfo.h) usually expose the vendor, not the chip, so Devicor does not use them as a model signal.
+- [DeviceAtlas](https://deviceatlas.com/resources/clientside/ios-hardware-identification) and [51Degrees](https://51degrees.com/documentation/_device_detection__features__apple_detection.html) report collisions between the iPhone 14 Pro and iPhone 15 despite client-side probes. Devicor ranks its own compatible profiles; it doesn't call these services or run rendering hashes or CPU benchmarks.
+- Default ordering is informed by [Counterpoint 2024](https://counterpointresearch.com/en/insights/top-10-best-selling-smartphones-in-2024), [Counterpoint 2025](https://counterpointresearch.com/en/insights/iphone-16-worlds-best-selling-smartphone-in-2025-apple-takes-7-spots-in-top-10-models), and [TelemetryDeck's 2026 iPhone survey](https://telemetrydeck.com/survey/apple/iPhone/models/). Sales and app usage are imperfect proxies for web traffic. No numerical market-share data is bundled.
 
 ## Exact iPhone model
 
-Safari does not expose the hardware model. This is a platform limit, not a parser gap:
-
-- WebKit sends a generic `iPhone` user agent. Safari and other iOS browsers have no UA Client Hints (`navigator.userAgentData` is unavailable).
-- `UIDevice.current.model` returns only `iPhone`; the exact hardware identifier requires `utsname.machine` in a native app.
-- [51Degrees](https://51degrees.com/documentation/_device_detection__features__apple_detection.html), which fingerprints screen, GPU, colour gamut and rendered 3D geometry, still returns a **group** for an iPhone 15: 80.45% of submissions resolve to “iPhone 14 Pro, iPhone 15”.
-- [WURFL](https://docs.scientiamobile.com/documentation/wurfl-js/wurflDotjs-getting-started-guide) returns specific iPhone models in its commercial tier, but documents candidate matches and misidentification between consecutive generations.
-
-No JavaScript library can guarantee `iPhone 15` over `iPhone 14 Pro` from Safari alone: both report 393 × 852 at DPR 3, use an A16 chip, have 6 GB RAM and a Dynamic Island.
-
-Exact identification works when the identifier is present:
-
-| Context | Signal |
-| --- | --- |
-| Facebook, Messenger | `FBDV/iPhone15,4` in the in-app browser UA |
-| Instagram, Threads | `(iPhone15,4; ...)` in the in-app browser UA |
-| Your iOS app (WKWebView) | `window.__DEVICOR_APPLE_IDENTIFIER__` injected by [ios/DevicorBridge.swift](ios/DevicorBridge.swift) |
-| Native app calling JS directly | `detectDevice({ appleIdentifier: 'iPhone15,4' })` |
-| Server receiving an app request | `X-Devicor-Apple-Identifier: iPhone15,4` passed to `fromHeaders()` |
-| Signed-in app user on your website | server-rendered `<meta name="devicor:apple-identifier" content="iPhone15,4">` |
-
-For a `WKWebView` you control, add the bridge before loading the page:
-
-```swift
-import WebKit
-
-let configuration = WKWebViewConfiguration()
-configuration.userContentController.addUserScript(Devicor.userScript())
-let webView = WKWebView(frame: .zero, configuration: configuration)
-```
-
-The script sets `window.__DEVICOR_APPLE_IDENTIFIER__` from `utsname.machine` at document start; `detectDevice()` reads it automatically. If a signed-in user has already sent that identifier from your app to your backend, the backend can render it into the page instead:
-
-```html
-<meta name="devicor:apple-identifier" content="iPhone15,4">
-```
-
-### Safari extension
-
-A Safari Web Extension can read `utsname.machine` through native messaging and write `data-devicor-apple-identifier` into every page. The complete extension is in [safari-extension](safari-extension/README.md). It must be installed per device, so use it for your own device, an internal app, or a managed fleet. For anonymous analytics, distribute it to visitors or use the in-app path.
-
-### Shortcut
-
-For your own iPhone without Xcode, create a Shortcut: **Get Device Details → Device Model**, **URL Encode**, then **Open URLs** with `https://fir3st.github.io/devicor/?model=[URL Encoded Text]`. The demo maps the value through the catalog and shows the exact model with `source: shortcut`. This is user-declared and requires one tap each time.
-
-A native app can also append `Devicor/iPhone15,4` to its WebView UA. `identify()` accepts `appleIdentifier`, `modelName` and `source` fields for custom integrations.
+Some in-app browsers report model IDs in their user agent, such as Facebook's `FBDV/iPhone15,4` or Instagram's `(iPhone15,4; ...)`; Devicor prefers those to estimates. An existing native app can call `detectDevice({ appleIdentifier })`, append `Devicor/<identifier>` to its WebView user agent, or use the [optional WKWebView bridge](ios/DevicorBridge.swift). Those integrations are not needed for browser detection.
 
 ## Other inputs
 
@@ -95,15 +69,15 @@ console.log(device.label); // Pritom M10_A06_EEA
 
 On a server, configure an absolute catalog URL and call `await detector.fromHeaders(request.headers)` with a Fetch API `Headers` object. Send `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Form-Factors` on HTTPS responses to request optional hints on subsequent requests. Clients can omit them. `fromHeaders()` also reads `X-Devicor-Apple-Identifier` and `X-Devicor-Model` for native-app integrations.
 
-Results include `label`, `deviceType`, `family`, `brand`, `model`, `modelCode`, `match`, `source`, `catalogStatus`, and `catalogRevision`. `source` distinguishes `native-bridge`, `safari-extension`, `shortcut`, `app-user-agent`, `client-hints`, and `user-agent`. When migrating from v1, read `label` instead of `candidates`, and deploy the new modules and catalog together.
+Results include `label`, `deviceType`, `family`, `brand`, `model`, `modelCode`, `match`, `source`, `catalogStatus`, and `catalogRevision`. For an estimate, `modelCode` remains `null` and `estimate` describes the choice. When migrating from v2, handle the new `estimated` match level or disable it with `estimateIPhone: false`.
 
 ## Catalog updates
 
-Every **Monday at 04:17 UTC**, [Update device catalog](https://github.com/Fir3st/devicor/actions/workflows/catalog.yml) reads [Google Play's device list](https://support.google.com/googleplay/answer/1727131) and [AppleDB](https://github.com/littlebyteorg/appledb/blob/main/API.md), validates the generated files, and runs the detector tests. If the data changed, it opens or updates one pull request. **Review and merge the PR** to publish the new catalog and demo. No changes means no new PR. Use **Run workflow** for an on-demand refresh.
+Every **Monday at 04:17 UTC**, [Update device catalog](https://github.com/Fir3st/devicor/actions/workflows/catalog.yml) reads [Google Play's device list](https://support.google.com/googleplay/answer/1727131), AppleDB, and iOS Resolution, validates the generated files, and runs the detector tests. New iPhone display profiles enter the catalog once both sources have them. **Review and merge the PR** to publish changes. No changes means no new PR. Use **Run workflow** for an on-demand refresh.
 
 For a fork, set **Settings → Pages → Source** to **GitHub Actions**, and enable **Allow GitHub Actions to create and approve pull requests** under **Settings → Actions → General**. The workflow only creates or updates a PR; it does not approve it. The deployment workflow targets `main`. If you host your own copy, deploy the updated `catalog/` directory to your site after merging.
 
-Each detection fetches at most one catalog file. By default the detector rechecks it after 24 hours of use and falls back to the last valid copy if a refresh fails. `refreshAfterMs` sets the interval; `storage: null` keeps the cache in memory only. The library sends no analytics events and does not assign visitor IDs.
+Each detection fetches at most one catalog file. The iPhone profile catalog is under 9 kB uncompressed. Extra probes run only when they can distinguish matching models. The detector rechecks catalog data after 24 hours and falls back to the last valid copy if a refresh fails. `refreshAfterMs` sets the interval; `storage: null` keeps the cache in memory only. The probes run locally, send no analytics events, and do not assign visitor IDs.
 
 ## Local development
 

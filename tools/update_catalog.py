@@ -9,6 +9,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 from urllib.request import Request, urlopen
+from iphone_profiles import DISPLAYS, MODEL_ORDER, iphone_page
 
 
 GOOGLE = 'https://storage.googleapis.com/play_public/supported_devices.csv'
@@ -68,7 +69,8 @@ def apple_page(devices):
 
 def build():
     pages = android_pages(download(GOOGLE, 24_000_000))
-    apple = apple_page(json.loads(download(APPLEDB, 16_000_000)))
+    devices = json.loads(download(APPLEDB, 16_000_000))
+    apple = apple_page(devices)
 
     # Catch empty/truncated feeds and upstream column/unit changes before publication.
     if (sum(map(len, pages.values())) < 30_000 or
@@ -78,6 +80,7 @@ def build():
             ('AOC', 'M10c') not in pages[android_part('m10')]['m10\0m10c'] or len(apple) < 700):
         raise ValueError('Source completeness/known-device check failed')
     pages['apple'] = apple
+    pages['iphone'] = iphone_page(devices, download(DISPLAYS, 4_000_000).decode('utf-8'))
     return pages
 
 
@@ -88,17 +91,24 @@ def publish(pages, directory):
     with tempfile.TemporaryDirectory(dir=directory) as work:
         for part, entries in pages.items():
             target = directory / (part + '.json')
-            entries = {k: [list(pair) for pair in sorted(v)] for k, v in entries.items()}
+            if part == 'iphone':
+                # Normalize tuples for comparison against the previous JSON revision.
+                entries = {name: {**profile, 'displays': [list(mode) for mode in profile['displays']]}
+                           for name, profile in entries.items()}
+            else:
+                entries = {k: [list(pair) for pair in sorted(v)] for k, v in entries.items()}
             prev = json.loads(target.read_text('utf-8')) if target.exists() else None
             doc = dict(schema=1, part=part, entries=entries)
+            if part == 'iphone':
+                doc['salesOrder'] = [name for name in MODEL_ORDER if name in entries]
             if prev and all(prev.get(k) == v for k, v in doc.items()):
                 continue
             if prev:
                 old_keys = prev['entries'].keys()
                 if part == 'apple':  # v1 screen signatures deliberately retired in v2
                     old_keys = {k for k in old_keys if not k.startswith(('iphone:', 'ipad:'))}
-                if len(old_keys - entries.keys()) > len(old_keys) * 0.05:
-                    raise ValueError(f'Unexpected loss of >5% of keys from {part}; inspect feeds')
+                if (part == 'iphone' and old_keys - entries.keys()) or len(old_keys - entries.keys()) > len(old_keys) * 0.05:
+                    raise ValueError(f'Unexpected loss of entries from {part}; inspect feeds')
             doc['revision'] = max(int(time.time()), prev['revision'] + 1 if prev else 1)
             text = json.dumps(doc, ensure_ascii=False, separators=(',', ':'), sort_keys=True) + '\n'
             if len(text.encode('utf-8')) > 512 * 1024:
