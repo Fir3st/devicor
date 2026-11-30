@@ -89,6 +89,11 @@ console.log(exact.label); // iPhone 15</code></pre>
     source.textContent = device.source ?? '—';
   }
 
+  function environment() {
+    ua.textContent = navigator.userAgent;
+    screenLine.textContent = `${screen.width} × ${screen.height} @ ${devicePixelRatio}`;
+  }
+
   async function run() {
     button.disabled = true;
     label.textContent = 'Detecting…';
@@ -100,8 +105,7 @@ console.log(exact.label); // iPhone 15</code></pre>
     } finally {
       button.hidden = false;
       button.disabled = false;
-      ua.textContent = navigator.userAgent;
-      screenLine.textContent = `${screen.width} × ${screen.height} @ ${devicePixelRatio}`;
+      environment();
     }
   }
 
@@ -115,6 +119,15 @@ console.log(exact.label); // iPhone 15</code></pre>
   });
 
   button.addEventListener('click', run);
-  run();
+  const declared = new URLSearchParams(location.search).get('model');
+  document.documentElement.addEventListener('devicor:bridge-ready', () => {
+    if (!declared) run();
+  });
+  if (declared) {
+    show(await detector.identify({ modelName: declared, modelNameSource: 'shortcut' }));
+    environment();
+  } else {
+    run();
+  }
 </script>
 </html>

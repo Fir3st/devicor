@@ -113,6 +113,7 @@ test('Apple retail and machine IDs resolve through live-generated catalog; a sha
   assert.equal((await identify({ appleIdentifier: 'A1176' })).match, 'code');
   assert.equal((await identify({ userAgent: safari(18) + ' Devicor/iPhone15,2' })).label, 'iPhone 14 Pro');
   assert.equal((await identify({ modelName: 'iPhone 15' })).label, 'iPhone 15');
+  assert.equal((await identify({ modelName: 'iPhone15,4', modelNameSource: 'shortcut' })).label, 'iPhone 15');
 });
 
 test('Meta in-app browsers expose the exact Apple machine ID', async t => {
@@ -138,6 +139,24 @@ test('app-specific Apple identifiers (WhatsApp Device, Gmail hw, bare machine to
   assert.equal(gmail.label, 'iPhone XR');
   assert.equal(gmail.modelCode, 'iPhone11,8');
   assert.equal((await identify({ userAgent: safari(18) + ' CriOS/139.0 (iPhone15,4; CPU iPhone OS 17_5)' })).label, 'iPhone 15');
+});
+
+test('Safari extension: pending bridge is awaited, then resolves exactly', async t => {
+  const api = await serve(t, staticPage);
+  const started = Date.now();
+  const dataset = { devicorBridge: 'pending' };
+  Object.defineProperty(dataset, 'devicorAppleIdentifier', {
+    configurable: true,
+    get: () => Date.now() - started > 10 ? 'iPhone15,4' : undefined,
+  });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { dataset }, querySelector: () => null,
+  } });
+  t.after(() => { delete globalThis.document; });
+  const r = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(r.label, 'iPhone 15');
+  assert.equal(r.source, 'safari-extension');
+  assert.equal(r.match, 'reported');
 });
 
 test('native bridge and explicit app identifier produce exact models in Safari', async t => {

@@ -68,7 +68,13 @@ The script sets `window.__DEVICOR_APPLE_IDENTIFIER__` from `utsname.machine` at 
 <meta name="devicor:apple-identifier" content="iPhone15,4">
 ```
 
-The same value can be injected by a Safari Web Extension as `data-devicor-apple-identifier`, but every visitor must install the extension, so it is not suitable for anonymous analytics.
+### Safari extension
+
+A Safari Web Extension can read `utsname.machine` through native messaging and write `data-devicor-apple-identifier` into every page. The complete extension is in [safari-extension](safari-extension/README.md). It must be installed per device, so use it for your own device, an internal app, or a managed fleet. For anonymous analytics, distribute it to visitors or use the in-app path.
+
+### Shortcut
+
+For your own iPhone without Xcode, create a Shortcut: **Get Device Details → Device Model**, **URL Encode**, then **Open URLs** with `https://fir3st.github.io/devicor/?model=[URL Encoded Text]`. The demo maps the value through the catalog and shows the exact model with `source: shortcut`. This is user-declared and requires one tap each time.
 
 A native app can also append `Devicor/iPhone15,4` to its WebView UA. `identify()` accepts `appleIdentifier`, `modelName` and `source` fields for custom integrations.
 
@@ -89,7 +95,7 @@ console.log(device.label); // Pritom M10_A06_EEA
 
 On a server, configure an absolute catalog URL and call `await detector.fromHeaders(request.headers)` with a Fetch API `Headers` object. Send `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Form-Factors` on HTTPS responses to request optional hints on subsequent requests. Clients can omit them. `fromHeaders()` also reads `X-Devicor-Apple-Identifier` and `X-Devicor-Model` for native-app integrations.
 
-Results include `label`, `deviceType`, `family`, `brand`, `model`, `modelCode`, `match`, `source`, `catalogStatus`, and `catalogRevision`. When migrating from v1, read `label` instead of `candidates`, and deploy the new modules and catalog together.
+Results include `label`, `deviceType`, `family`, `brand`, `model`, `modelCode`, `match`, `source`, `catalogStatus`, and `catalogRevision`. `source` distinguishes `native-bridge`, `safari-extension`, `shortcut`, `app-user-agent`, `client-hints`, and `user-agent`. When migrating from v1, read `label` instead of `candidates`, and deploy the new modules and catalog together.
 
 ## Catalog updates
 

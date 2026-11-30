@@ -1,5 +1,6 @@
 import { androidPart, catalogReader } from './catalog-store.js';
-import { appleFamily, browserSignals, deviceType, field, headerSignals, identity } from './signals.js';
+import { appleFamily, bridgePending, browserSignals, deviceType, field, headerSignals, identity,
+  waitForNativeAppleId } from './signals.js';
 
 function modelLabel(brand, model) {
   if (!brand || brand === 'Apple' || model.toLowerCase().startsWith(brand.toLowerCase() + ' ')) return model;
@@ -89,6 +90,12 @@ export function createDetector(options) {
       if (appleIdentifier) {
         signals.appleIdentifier = appleIdentifier;
         signals.appleIdentifierSource = 'native';
+      } else if (!signals.appleIdentifier && bridgePending()) {
+        const id = await waitForNativeAppleId(300);
+        if (id) {
+          signals.appleIdentifier = id;
+          signals.appleIdentifierSource = 'safari-extension';
+        }
       }
       return identify(signals);
     },

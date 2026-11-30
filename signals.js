@@ -54,6 +54,20 @@ function nativeAppleId() {
   return null;
 }
 
+export function bridgePending() {
+  return globalThis.document?.documentElement?.dataset?.devicorBridge === 'pending';
+}
+
+export async function waitForNativeAppleId(timeoutMs = 300) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const id = nativeAppleId();
+    if (id) return id;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  return nativeAppleId();
+}
+
 export function identity(s) {
   const ua = String(s.userAgent ?? '').slice(0, 8192);
   const appUa = /\b(?:Instagram|Barcelona|FBAN|FBAV|FBDV|FB_IAB|MessengerForiOS|Threads)\b/i.test(ua);
@@ -65,6 +79,10 @@ export function identity(s) {
   }
   const suppliedName = field(s.modelName);
   if (suppliedName && /^(?:iPhone|iPad|iPod)/i.test(suppliedName)) {
+    if (machine.test(suppliedName)) {
+      return { family: appleFamily(suppliedName), apple: true, code: suppliedName,
+        source: s.modelNameSource ?? 'reported' };
+    }
     return { family: appleFamily(suppliedName), apple: true, modelName: suppliedName,
       source: s.modelNameSource ?? 'reported' };
   }

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Devicor exact model",
+  "version": "1.0",
+  "description": "Adds the exact Apple hardware identifier to pages using Devicor.",
+  "permissions": ["nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}

@@ -21,6 +21,10 @@ jobs:
         with:
           node-version: '24'
       - run: node --test
+      - run: node --check safari-extension/Resources/background.js
+      - run: node --check safari-extension/Resources/content.js
+      - name: Validate the Safari extension manifest
+        run: node -e "JSON.parse(require('node:fs').readFileSync('safari-extension/Resources/manifest.json', 'utf8'))"
       - name: Assemble the static site
         run: |
           mkdir _site
