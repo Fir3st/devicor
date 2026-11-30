@@ -1,0 +1,37 @@
+name: Update device catalog
+
+on:
+  schedule:
+    - cron: '17 4 * * 1' # Monday, 04:17 UTC
+  workflow_dispatch:
+
+concurrency: catalog-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python3 tools/update_catalog.py
+      - run: node --test
+      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          base: main
+          branch: automation/device-catalog
+          delete-branch: true
+          add-paths: catalog/*.json
+          commit-message: Refresh device catalog
+          title: Refresh device catalog
+          body: |
+            Updated model mappings from Google Play and AppleDB. The generator's checks and the detector tests passed against this snapshot.
+
+            Merge to publish the new catalog to GitHub Pages.

@@ -1,0 +1,8 @@
+{
+  "name": "devicor",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./devicor.js",
+  "scripts": { "test": "node --test", "catalog:update": "python3 tools/update_catalog.py" }
+}

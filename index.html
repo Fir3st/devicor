@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Try Devicor device detection in your browser.">
+<title>Devicor — device detection</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23145f43'/%3E%3Cpath d='M10 7h5a9 9 0 0 1 0 18h-5z' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: light dark; --bg: #f8f9f6; --fg: #18251f; --muted: #46584e; --line: #bdc8c0; --accent: #145f43; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #14201b; --fg: #e6efe9; --muted: #adbbb3; --line: #46564d; --accent: #8ddcb5; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 46rem; padding: clamp(2rem, 7vw, 6rem) 1.25rem; margin: auto; }
+  header, .row { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+  h1 { margin: 0; font: 650 2rem/1.1 system-ui, sans-serif; letter-spacing: -.05em; }
+  a, button { color: var(--accent); text-underline-offset: .2em; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: .25rem; }
+  p { max-width: 36rem; color: var(--muted); margin: 1rem 0 2.5rem; }
+  section { padding: 1.4rem 0; border-top: 1px solid var(--line); }
+  h2 { margin: 0; font: 600 .85rem/1.5 ui-monospace, monospace; }
+  button { background: none; border: 0; padding: .25rem 0; text-decoration: underline; font: inherit; cursor: pointer; }
+  #label { margin: .85rem 0 .15rem; font-size: clamp(2.6rem, 8vw, 4.8rem); line-height: 1.05; font-weight: 550; letter-spacing: -.055em; overflow-wrap: anywhere; }
+  #meta { color: var(--muted); font: .9rem/1.6 ui-monospace, monospace; margin: .55rem 0 1.35rem; }
+  pre { margin: .9rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.65 ui-monospace, monospace; }
+</style>
+<main>
+  <header><h1>Devicor</h1><a href="https://github.com/Fir3st/devicor">GitHub ↗</a></header>
+  <p>Devicor reads the device model reported by your browser. If the model is hidden, it returns the available device code, family or type.</p>
+  <section aria-labelledby="live">
+    <div class="row"><h2 id="live">Your device</h2><button id="run" type="button" hidden>Run again</button></div>
+    <div role="status" aria-live="polite" aria-atomic="true"><div id="label"></div><div id="meta"></div></div>
+    <noscript>Enable JavaScript to detect your device.</noscript>
+  </section>
+  <section aria-labelledby="example"><h2 id="example">Example</h2>
+<pre><code>import { detectDevice } from './devicor.js';
+
+const device = await detectDevice();
+console.log(device.label);</code></pre>
+  </section>
+</main>
+<script type="module">
+  const button = document.querySelector('#run');
+  const label = document.querySelector('#label');
+  const meta = document.querySelector('#meta');
+  async function run() {
+    button.disabled = true;
+    label.textContent = 'Detecting…';
+    meta.textContent = '';
+    try {
+      const { detectDevice } = await import('./devicor.js');
+      const device = await detectDevice();
+      label.textContent = device.label;
+      meta.textContent = `Type: ${device.deviceType} · Match: ${device.match}`;
+    } catch {
+      label.textContent = 'Detection unavailable';
+    } finally {
+      button.hidden = false;
+      button.disabled = false;
+    }
+  }
+  button.addEventListener('click', run);
+  run();
+</script>
+</html>
