@@ -127,7 +127,7 @@ export function createDetector({ estimateIPhone = true, estimateIPad = true, est
         // Matching phone profiles can still distinguish the form factor for a desktop UA.
         if (couldBePhone) Object.assign(result, { family: estimatedFamily, label: estimatedFamily,
           deviceType: 'phone', match: 'family', source: 'iphone-profile' });
-        return { ...result, modelDiagnostics: basis };
+        return { ...result, label: basis.candidates?.join(' / ') ?? result.label, modelDiagnostics: basis };
       }
       return { ...result, label: model, model, family: estimatedFamily, brand: 'Apple', deviceType: useIPad ? 'tablet' : 'phone',
         match: 'estimated', source: `${part}-profile`, estimate: basis };

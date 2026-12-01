@@ -90,25 +90,42 @@ test('the 16e is incompatible with a pre-launch, unfrozen iOS 18 token', async t
   assert.equal(eligible.model, 'iPhone 16e');
 });
 
-for (const [av1, hz, model, confidence] of [
-  [false, 60, null, null],
+const a16Pair = ['iPhone 14 Pro', 'iPhone 15'];
+const av1Pair = ['iPhone 15 Pro', 'iPhone 16'];
+
+for (const [av1, hz, model, confidence, candidates] of [
+  [false, 60, null, null, a16Pair],
   [false, 120, 'iPhone 14 Pro', 'medium'],
   [true, 120, 'iPhone 15 Pro', 'medium'],
-  [true, 60, null, null],
+  [true, 60, null, null, av1Pair],
   [undefined, 60, null, null],
 ]) {
-  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → ${model ?? 'family only'}`, async t => {
+  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → ${model ?? candidates?.join(' / ') ?? 'family only'}`, async t => {
     const api = await serve(t, staticPage);
     const { identify } = createDetector(api);
     const r = await identify({ ...phone, width: 852, height: 393, av1, refreshHz: hz });
-    assert.equal(r.label, model ?? 'iPhone');
+    assert.equal(r.label, model ?? candidates?.join(' / ') ?? 'iPhone');
     assert.equal(r.model, model);
     assert.equal(r.modelCode, null);
     assert.equal(r.match, model ? 'estimated' : 'family');
     assert.equal(r.estimate?.confidence ?? null, confidence);
     assert.equal(r.modelDiagnostics?.reason, model ? undefined : 'ambiguous');
-    assert.equal('candidates' in r, false);
+    assert.deepEqual(r.modelDiagnostics?.candidates, candidates);
     assert.deepEqual(api.requests, ['/iphone.json']);
+  });
+}
+
+for (const [scenario, input] of [
+  ['only near display modes match', { width: 394, av1: false }],
+  ['BC and AV1 disagree', { gpuBc: false, av1: true }],
+]) {
+  test(`an ambiguous iPhone stays at the family label when ${scenario}`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ ...phone, ...input });
+    assert.equal(result.label, 'iPhone');
+    assert.equal(result.model, null);
+    assert.equal(result.modelDiagnostics.reason, 'ambiguous');
+    assert.equal(result.modelDiagnostics.candidates, undefined);
   });
 }
 
@@ -192,9 +209,11 @@ test('positive WebGPU subgroups separate the two modern iPhone SE models', async
 
 test('detect reads Safari screen, AV1, and frame cadence without an installed bridge', async t => {
   const api = await serve(t, staticPage);
-  const setCadence = phoneBrowser(t);
+  const setCadence = phoneBrowser(t, { userAgent: safari(18, 27).replace('Version/27.0', 'Version/27.2') });
   const { detect } = createDetector({ ...api, storage: null });
-  assert.equal((await detect()).label, 'iPhone');
+  const ambiguous = await detect();
+  assert.equal(ambiguous.label, 'iPhone 14 Pro / iPhone 15');
+  assert.equal(ambiguous.model, null);
   setCadence(120);
   const fast = await detect();
   assert.equal(fast.label, 'iPhone 14 Pro');
@@ -242,7 +261,7 @@ test('WebKit AV1 in controlled WebM distinguishes the 15 Pro even if MP4 is unav
 const largeIPhone = { ...phone, width: 430, height: 932,
   userAgent: safari(18, 27).replace('Version/27.0', 'Version/27.2') };
 
-test('Safari at 430×932 with BC, AV1, and 67 fps reports a phone but not a specific model', async t => {
+test('Safari at 430×932 with BC, AV1, and 67 fps shows both compatible phones without selecting one', async t => {
   const { userAgent, width, height, dpr } = largeIPhone;
   const setCadence = phoneBrowser(t, { userAgent, screen: { width, height }, dpr, mp4: 'probably', webm: 'probably',
     gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false },
@@ -250,13 +269,14 @@ test('Safari at 430×932 with BC, AV1, and 67 fps reports a phone but not a spec
     }) } });
   setCadence(67);
   const device = await createDetector({ ...await serve(t, staticPage), storage: null }).detect();
-  assert.equal(device.label, 'iPhone');
+  assert.equal(device.label, 'iPhone 15 Pro Max / iPhone 16 Plus');
   assert.equal(device.model, null);
   assert.equal(device.match, 'family');
   assert.equal(device.modelCode, null);
   assert.equal(device.formFactor.type, 'phone');
   assert.equal(device.estimate, undefined);
   assert.equal(device.modelDiagnostics.reason, 'ambiguous');
+  assert.deepEqual(device.modelDiagnostics.candidates, ['iPhone 15 Pro Max', 'iPhone 16 Plus']);
   assert.ok(device.modelDiagnostics.evidence.includes('gpu-bc'));
   assert.ok(!device.modelDiagnostics.evidence.includes('refresh-rate'));
   assert.equal(device.modelDiagnostics.observed.frameHz, 67);
@@ -355,7 +375,8 @@ const ipad = { userAgent: macUA, maxTouchPoints: 5, width: 1180, height: 820, dp
 test('ambiguous desktop-mode iPhone profiles still narrow the physical form factor', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify({ ...phone, userAgent: macUA, maxTouchPoints: 5, gpuBc: true });
-  assert.equal(result.label, 'iPhone');
+  assert.equal(result.label, 'iPhone 15 Pro / iPhone 16');
+  assert.equal(result.family, 'iPhone');
   assert.equal(result.match, 'family');
   assert.equal(result.model, null);
   assert.deepEqual(result.formFactor, { type: 'phone', source: 'desktop-ua+touch', confidence: 'medium' });

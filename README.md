@@ -37,10 +37,10 @@ In Node, use an absolute HTTP(S) `catalogURL` and call `identify()` or `fromHead
 | Facebook or Messenger `FBDV/iPhone15,4` | `iPhone 15` | `reported` |
 | Instagram or Threads `(iPhone15,4; ...)` | `iPhone 15` | `reported` |
 | Native app bridge `__DEVICOR_APPLE_IDENTIFIER__` | `iPhone 15` | `reported` |
-| Safari, 393 × 852 CSS px at DPR 3, no AV1, no measured fast refresh | `iPhone` | `family` |
+| Safari, 393 × 852 CSS px at DPR 3, no AV1, no measured fast refresh | `iPhone 14 Pro / iPhone 15` | `family` |
 | Same display and no AV1, measured 120 Hz | `iPhone 14 Pro` | `estimated` |
-| Same display, WebGPU reports BC texture support, no measured fast refresh | `iPhone` | `family` |
-| Safari, 430 × 932 CSS px at DPR 3, BC and AV1, 67 fps observed | `iPhone` | `family` |
+| Same display, WebGPU reports BC texture support, no measured fast refresh | `iPhone 15 Pro / iPhone 16` | `family` |
+| Safari, 430 × 932 CSS px at DPR 3, BC and AV1, 67 fps observed | `iPhone 15 Pro Max / iPhone 16 Plus` | `family` |
 | Safari 26.2, 390 × 844 CSS px at DPR 3, corroborated AV1 | `iPhone 16e` (the 17e requires 26.3.x or later) | `estimated` |
 | Safari 27, 375 × 667 CSS px at DPR 2, Apple adapter reports WebGPU subgroups | `iPhone SE (3rd generation)` | `estimated` |
 | iPad Safari desktop UA, touch, 820 × 1180 at DPR 2, reported M3 chip | `iPad Air 11-inch (M3)` | `estimated` |
@@ -121,7 +121,7 @@ Mozilla's [privacy settings matrix](https://firefox-source-docs.mozilla.org/tool
 3. Observe fast rendering cadence and test AV1 with known-good codecs as controls. WebKit's WebM AV1 path checks for a hardware decoder. An MP4 `probably` response alone is not enough: Devicor checks Media Capabilities for a power-efficient decode. GPU capabilities and observed fast cadence take precedence over conflicting codec results. A slow or capped cadence is **not** evidence against ProMotion.
 4. Prefer an exact screen size over a near match. If two modes match equally well, a standard mode does not outrank a Display Zoom mode: the browser doesn't report which setting is active. If multiple profiles still tie, return the family and leave `model` unset. Popularity and release date do not break ties. Catalog pages retain the legacy order for older versions.
 
-`estimate.confidence` is `medium` for a single compatible catalog model with an exact screen size and `low` for a near match, conflicting optional observations, or an explicitly configured site preference. These are evidence grades, **not measured probabilities**. On a tie, `match` is `family`, `model` is `null`, and `modelDiagnostics` contains `reason: 'ambiguous'`, `evidence`, and `observed`. `estimate` is only present when a model was selected. Neither result exposes a candidate list. A missing compatible profile also falls back to the known device family.
+`estimate.confidence` is `medium` for a single compatible catalog model with an exact screen size and `low` for a near match, conflicting optional observations, or an explicitly configured site preference. These are evidence grades, **not measured probabilities**. On a tie, `match` is `family`, `model` is `null`, and `modelDiagnostics` contains `reason: 'ambiguous'`, `evidence`, and `observed`. If exactly two iPhone profiles with an exact display match remain and the signals do not conflict, `modelDiagnostics.candidates` contains both names and `label` displays them separated by ` / `. Neither model is selected. Larger ties, ties based only on nearby display sizes, and missing compatible profiles fall back to the known device family. `estimate` is only present when a model was selected.
 
 At 430 × 932 @ 3, iPhone 15 Pro Max and iPhone 16 Plus both support BC and AV1. A named chip or a sustained fast cadence can distinguish them; 67 fps alone cannot.
 

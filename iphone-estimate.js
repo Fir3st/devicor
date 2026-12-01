@@ -192,7 +192,14 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   if (matches.length > 1) {
     const byName = new Map(matches.map(match => [match.name, match]));
     best = byName.get(order.find(name => byName.has(name)));
-    if (!best) return { model: null, reason: 'ambiguous', evidence, observed };
+    if (!best) {
+      const diagnostics = { model: null, reason: 'ambiguous', evidence, observed };
+      // Show a pair only when neither a near display match nor conflicting evidence is involved.
+      if (family === 'iPhone' && matches.length === 2 && matches[0].distance === 0 && !conflict) {
+        diagnostics.candidates = matches.map(({ name }) => name).sort();
+      }
+      return diagnostics;
+    }
     evidence.push('site-prior');
   }
   if (best.mode !== 'standard') evidence.push('display-zoom');
