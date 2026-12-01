@@ -71,12 +71,22 @@ test('desktop-mode iPhone Safari can use the pre-26 OS major without an iPhone U
   assert.ok(result.estimate.evidence.includes('ios'));
 });
 
-test('Safari 27.0 cannot identify an iPhone Duo before its verified 27.1 launch firmware', async t => {
-  const { identify } = createDetector(await serve(t, staticPage));
-  const input = { width: 466, height: 678, dpr: 3 };
-  assert.equal((await identify({ ...input, userAgent: safari(18, 27) })).model, null);
-  assert.equal((await identify({ ...input, userAgent: safari(18, 27).replace('Version/27.0', 'Version/27.1') })).model, 'iPhone Duo');
-});
+for (const [display, width, height, layout] of [
+  ['outer (physical capture)', 466, 678, [382, 580]],
+  ['inner, rotated (catalog replay)', 890, 626, undefined],
+]) {
+  test(`Duo ${display}: Safari 27.0 is a browser version, not an iOS 27.0 exclusion`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const input = { width, height, dpr: 3, layoutViewport: layout };
+    const result = await identify({ ...input, userAgent: safari(18, 27) });
+    assert.equal(result.model, 'iPhone Duo');
+    assert.equal(result.match, 'estimated');
+    assert.equal(result.formFactor.type, 'phone');
+    assert.equal(result.estimate.observed.safariVersion, '27.0');
+    assert.equal(result.estimate.observed.iosVersion, '27');
+    assert.equal((await identify({ ...input, userAgent: safari(18, 26) })).model, null);
+  });
+}
 
 test('AV1 at 390×844 distinguishes the 16e before the 17e launch firmware', async t => {
   const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 17e'] });

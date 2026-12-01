@@ -88,11 +88,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.3",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.3",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.3",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.3",
-    "./signals.js": "./signals.js?v=3.4.0-preview.3"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.4",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.4",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.4",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.4",
+    "./signals.js": "./signals.js?v=3.4.0-preview.4"
   }
 }
 </script>
@@ -170,7 +170,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     const observed = ['iPhone', 'iPad'].includes(device.family) ? profile?.observed : null;
     signal('viewport', observed?.layoutViewport ? observed.layoutViewport.join(' × ') + ' CSS px' : null);
     signal('type-basis', typeEvidence[factor.source] ?? factor.source ?? 'No distinguishing signal');
-    signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · browser version signal` : hardware?.os);
+    signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · ` +
+      (observed.safariVersion ? `major only (Safari ${observed.safariVersion})` : 'browser version signal') : hardware?.os);
     signal('arch', hardware?.architecture);
     signal('compute', [hardware?.logicalProcessors && `${hardware.logicalProcessors} logical processors reported (may be capped)`,
       hardware?.memoryGiB && `RAM bucket: ${hardware.memoryGiB} GiB`].filter(Boolean).join(' · ') || null);

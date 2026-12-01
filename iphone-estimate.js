@@ -15,6 +15,11 @@ export function phoneDisplay({ width, height, dpr }) {
 
 function iosVersion(ua, family) {
   const safari = safariVersion(ua);
+  // Stock Safari can report Version/27.0 on the iPhone Duo, which shipped
+  // with iOS 27.1. That browser token establishes the major, not the minor.
+  if (family === 'iPhone' && safari?.major === 27 && safari.minor === 0) {
+    return { major: 27, minor: null, safariVersion: '27.0' };
+  }
   if (safari?.major >= 26) return safari;
   const reported = (family === 'iPad' ? /\bCPU (?:iPad )?OS (\d+)(?:[_.](\d+))?/i
     : /\bCPU iPhone OS (\d+)(?:[_.](\d+))?/i).exec(ua);
@@ -154,8 +159,9 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   const evidence = [bucket ? 'screen-bucket' : 'screen'];
   let conflict = false;
   const versionLabel = version?.minor == null ? ios?.toString() ?? null : `${ios}.${version.minor}`;
+  const osObserved = { ios, iosVersion: versionLabel, ...(version?.safariVersion && { safariVersion: version.safariVersion }) };
   const geometry = bucket ? { screen: display, layoutViewport: [layoutWidth, layoutHeight ?? null] } : {};
-  const noMatch = bucket ? { model: null, reason: 'screen-bucket', evidence, observed: { ios, iosVersion: versionLabel, ...geometry } } : null;
+  const noMatch = bucket ? { model: null, reason: 'screen-bucket', evidence, observed: { ...osObserved, ...geometry } } : null;
   if (!matches.length) return noMatch;
 
   function narrow(reason, compatible, strict = false) {
@@ -214,7 +220,7 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     const distance = Math.min(...matches.map(m => m.distance));
     matches = matches.filter(m => m.distance === distance);
   }
-  const observed = { ios, iosVersion: versionLabel,
+  const observed = { ...osObserved,
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null, ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;

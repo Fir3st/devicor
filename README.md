@@ -42,6 +42,7 @@ In Node, use an absolute HTTP(S) `catalogURL` and call `identify()` or `fromHead
 | Same display and no AV1, measured 120 Hz | `iPhone 14 Pro` | `estimated` |
 | Same display, WebGPU reports BC texture support, no measured fast refresh | `iPhone 15 Pro / iPhone 16` | `family` |
 | Safari, 430 × 932 CSS px at DPR 3, BC and AV1, 67 fps observed | `iPhone 15 Pro Max / iPhone 16 Plus` | `family` |
+| Safari reports `Version/27.0`, 466 × 678 or 626 × 890 CSS px at DPR 3 | `iPhone Duo` | `estimated` |
 | Safari 26.2, 390 × 844 CSS px at DPR 3, corroborated AV1 | `iPhone 16e` (the 17e requires 26.3.x or later) | `estimated` |
 | Safari 27, 375 × 667 CSS px at DPR 2, Apple adapter reports WebGPU subgroups | `iPhone SE (3rd generation)` | `estimated` |
 | iPad Safari desktop UA, touch, 820 × 1180 at DPR 2, reported M3 chip | `iPad Air 11-inch (M3)` | `estimated` |
@@ -127,6 +128,8 @@ Mozilla's [privacy settings matrix](https://firefox-source-docs.mozilla.org/tool
 [WebKit on iOS can report a shared screen-size bucket](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/WebPage/ios/WebPageIOS.mm). In Safari 26+, if a known bucket disagrees with a top-level portrait `width=device-width, initial-scale=1` layout, or can represent multiple different heights at the same width and DPR, Devicor considers profiles compatible with the **bucket**. With matching document/layout/visual viewport widths at 1× and corroborating hardware, it may narrow the bucket to one or two models by comparing the observed layout width with catalog modes. It never uses viewport height as screen height or applies a site prior to the bucket. `observed` preserves `screen` and `layoutViewport`, and unresolved and paired results in this path have `reason: 'screen-bucket'`. For replay with `identify()`, supply `layoutViewport: [width, height]` in that layout context, and set `layoutAtUnitScale: true` only if the widths and scale were confirmed.
 
 At 430 × 932 @ 3, iPhone 15 Pro Max and iPhone 16 Plus both support BC and AV1. A named chip or a sustained fast cadence can distinguish them; 67 fps alone cannot.
+
+iPhone Safari can report `Version/27.0` on the iPhone Duo even though [the Duo shipped with iOS 27.1](https://webkit.org/blog/18486/webkit-features-for-safari-27-1/). Devicor treats that token as major-only OS evidence and retains the original Safari version separately. The Duo estimate still requires a compatible display mode or a reported identifier; the Safari version does not identify a Duo by itself.
 
 For compatibility, you can explicitly opt into a tie-break with `iphoneOrder: ['iPhone 14 Pro', 'iPhone 15']` on `createDetector()`. It only selects among matching profiles and is marked `site-prior`, never hardware evidence. `estimateIPhone: false` preserves reported-only behavior. `identify()` accepts captured `width`, `height`, `dpr`, `chip` (such as `A16`), `gpuBc` (boolean when known), `gpuSubgroups: true` (positive only), `av1` (boolean when corroborated), and `refreshHz`. Only `detect()` performs the browser probes. The `observed` fields retain `ios` as a major number and `iosVersion` as a string; the demo's **Signals** panel shows GPU, codec, and frame cadence even when no model is selected. `null` means unknown or not checked.
 
