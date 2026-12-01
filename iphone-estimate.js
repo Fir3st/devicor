@@ -62,12 +62,12 @@ async function av1Support() {
         contentType: AV1_MP4, width: 640, height: 360, bitrate: 800_000, framerate: 30,
       } })) : null;
     const efficient = info?.supported === true && info.powerEfficient === true;
-    const conflict = efficient && av1Webm === '';
     const av1Media = info?.supported === false ? 'unsupported' : info?.supported === true
       ? efficient ? 'power-efficient' : 'not-power-efficient' : null;
-    // An MP4 playback claim on its own is not hardware evidence.
-    const av1 = conflict ? null : efficient ? true : av1Webm === '' ? false : null;
-    return { ...playback, av1, av1Media, conflict };
+    // WebKit's AV1 capability check uses VideoToolbox's hardware-accelerated
+    // profile flag. Rejection of the WebM container doesn't negate that result.
+    const av1 = efficient ? true : av1Webm === '' ? false : null;
+    return { ...playback, av1, av1Media };
   } catch { return null; }
 }
 
@@ -210,10 +210,7 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     varies('p3') && globalThis.matchMedia?.('(color-gamut: p3)').matches));
   // A negative may mean the browser or current output doesn't expose P3.
   if (p3) narrow('display-p3', p => p.p3 !== false);
-  if (conflict || codec?.conflict) {
-    conflict = true;
-    evidence.push('signal-conflict');
-  }
+  if (conflict) evidence.push('signal-conflict');
 
   const certainWithinCatalog = matches.length === 1 && !conflict && matches[0].distance === 0;
   if (matches.length > 1) {

@@ -379,6 +379,18 @@ test('a bare MP4 probably response is not hardware AV1 support', async t => {
   assert.equal(device.modelDiagnostics.observed.av1, null);
 });
 
+test('Safari 17.6 on 15 Pro Max can report hardware AV1 in MP4 without AV1 playback in WebM', async t => {
+  const api = await serve(t, staticPage);
+  const userAgent = safari(17).replace('17_7', '17_6_1').replace('Version/17.0', 'Version/17.6');
+  phoneBrowser(t, { userAgent, screen: { width: 430, height: 932 }, mp4: 'probably', webm: '',
+    mediaCapabilities: { decodingInfo: async () => ({ supported: true, powerEfficient: true }) } });
+  const device = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(device.model, 'iPhone 15 Pro Max');
+  assert.ok(device.estimate.evidence.includes('av1'));
+  assert.equal(device.estimate.observed.av1Webm, '');
+  assert.equal(device.estimate.observed.av1Media, 'power-efficient');
+});
+
 test('WebKit AV1 in controlled WebM distinguishes the 15 Pro even if MP4 is unavailable', async t => {
   const api = await serve(t, staticPage);
   phoneBrowser(t, { webm: 'probably' })(120);
