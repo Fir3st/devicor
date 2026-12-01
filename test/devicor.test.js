@@ -294,6 +294,32 @@ test('a same-width Safari bucket cannot mislabel a zoomed iPhone 11 as an SE', a
   assert.equal(result.modelDiagnostics.candidates, undefined);
 });
 
+test('a folded iPhone Duo remains identifiable when Safari rounds its screen size', async t => {
+  phoneBrowser(t, { userAgent: safari(18, 27), screen: { width: 414, height: 896, orientation: { type: 'portrait-primary' } },
+    layout: { width: 382, height: 580, meta: 'width=device-width, initial-scale=1' },
+    mp4: 'probably', webm: 'probably',
+    gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false },
+      features: new Set(['texture-compression-astc', 'texture-compression-bc']) }) } });
+  const result = await createDetector(await serve(t, staticPage)).detect();
+  assert.equal(result.model, 'iPhone Duo');
+  assert.equal(result.modelCode, null);
+  assert.equal(result.estimate.confidence, 'low');
+  assert.ok(result.estimate.evidence.includes('gpu-bc'));
+  assert.deepEqual(result.estimate.observed.screen, [414, 896, 3]);
+  assert.deepEqual(result.estimate.observed.layoutViewport, [382, 580]);
+});
+
+for (const [height, aligned, bc, version] of [[640, true, true, 27], [580, false, true, 27],
+  [580, true, false, 27], [580, true, true, 26]]) {
+  test(`Duo cover layout alone is inconclusive (height ${height}, scale qualified ${aligned}, BC ${bc}, Safari ${version})`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ ...phone, userAgent: safari(18, version), width: 414, height: 896,
+      layoutViewport: [382, height], layoutAtUnitScale: aligned, gpuBc: bc });
+    assert.equal(result.model, null);
+    assert.equal(result.modelDiagnostics.candidates, undefined);
+  });
+}
+
 test('a fast panel plus BC and a 430px layout can estimate a 15 Pro Max from a shared Safari screen report', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify({ ...phone, width: 414, height: 896, layoutViewport: [430, 700], layoutAtUnitScale: true,

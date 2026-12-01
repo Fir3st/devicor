@@ -235,7 +235,13 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     // height or resolve a bucket by itself. Require separate hardware evidence.
     const corroborated = chip || evidence.some(key => ['gpu-bc', 'gpu-subgroups', 'refresh-rate'].includes(key));
     if (!conflict && signals.layoutAtUnitScale === true && corroborated) {
-      const compatible = matches.filter(match => match.layoutMatch);
+      // On the Duo cover the browser keeps controls beside the page, so the
+      // qualified viewport is narrower than the 466px screen. This is a
+      // published Safari viewport range, not a reconstruction of screen size.
+      // https://webkit.org/blog/18486/webkit-features-for-safari-27-1/#viewport-sizes
+      const duoCoverLayout = bucket[0] === 414 && gpuBc === true && layoutWidth === 382 &&
+        layoutHeight >= 580 && layoutHeight <= 618;
+      const compatible = matches.filter(match => match.layoutMatch || (duoCoverLayout && match.name === 'iPhone Duo'));
       if (compatible.length > 0 && compatible.length <= 2) {
         evidence.push('layout-width');
         if (compatible.length === 1) return { model: compatible[0].name, confidence: 'low', evidence, observed };
