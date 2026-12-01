@@ -1,8 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { Script } from 'node:vm';
 
 const root = new URL('../', import.meta.url);
+
+test('the demo bootstrap does not require top-level await, which Safari 14 cannot parse', async () => {
+  const html = await readFile(new URL('index.html', root), 'utf8');
+  const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)[1];
+  // This inline bootstrap only uses dynamic imports. Parsing it as a script
+  // catches top-level await without running any browser calls.
+  assert.doesNotThrow(() => new Script(script));
+});
 
 test('the demo loads the entire detector module graph from one release', async () => {
   const [html, manifest] = await Promise.all(['index.html', 'package.json']

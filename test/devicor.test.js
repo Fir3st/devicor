@@ -23,6 +23,22 @@ const safari = (os, version = os) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os}_7
 const phone = { userAgent: safari(18, 26), width: 393, height: 852, dpr: 3 };
 const reduced = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36';
 
+test('Safari 14 can load iPhone profiles and use reported Apple IDs without Object.hasOwn', async t => {
+  const responses = new Map(await Promise.all(['iphone', 'apple'].map(async part =>
+    [`https://catalog.test/${part}.json`, new Response(await staticPage(`/${part}.json`))])));
+  t.mock.method(globalThis, 'fetch', async url => responses.get(url));
+  const { identify } = createDetector({ catalogURL: 'https://catalog.test/', storage: null });
+  const hasOwn = Object.getOwnPropertyDescriptor(Object, 'hasOwn');
+  Object.defineProperty(Object, 'hasOwn', { ...hasOwn, value: undefined });
+  t.after(() => Object.defineProperty(Object, 'hasOwn', hasOwn));
+  const userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 14_8_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.1.2 Mobile/15E148 Safari/604.1';
+  const observed = await identify({ userAgent, width: 390, height: 844, dpr: 3 });
+  assert.equal(observed.formFactor.type, 'phone');
+  assert.equal(observed.catalogStatus, 'current');
+  assert.equal(observed.label, 'iPhone 12 / iPhone 12 Pro');
+  assert.equal((await identify({ appleIdentifier: 'iPhone13,2' })).model, 'iPhone 12');
+});
+
 test('Safari: estimates can be disabled without a catalog request', async t => {
   const api = await serve(t, staticPage);
   const { identify } = createDetector({ ...api, estimateIPhone: false });
@@ -100,7 +116,7 @@ for (const [av1, hz, model, confidence, candidates] of [
   [true, 60, null, null, av1Pair],
   [undefined, 60, null, null],
 ]) {
-  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → ${model ?? candidates?.join(' / ') ?? 'family only'}`, async t => {
+  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → ${model ?? candidates?.join(' / ') ?? 'unresolved model'}`, async t => {
     const api = await serve(t, staticPage);
     const { identify } = createDetector(api);
     const r = await identify({ ...phone, width: 852, height: 393, av1, refreshHz: hz });
@@ -157,12 +173,13 @@ test('mismatched displays and first-visit catalog failures do not fabricate a mo
 });
 
 function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, mediaCapabilities, gpu,
-  screen = { width: 393, height: 852 }, dpr = 3 } = {}) {
+  screen = { width: 393, height: 852 }, dpr = 3, layout } = {}) {
   t.mock.getter(globalThis, 'navigator', () => ({ userAgent, mediaCapabilities, gpu }));
   let time = 0;
   let interval = 1000 / 60;
   for (const [name, value] of Object.entries({
-    document: { visibilityState: 'visible', createElement: name => name === 'video' ? {
+    document: { visibilityState: 'visible', querySelectorAll: () => layout ? [{ content: layout.meta }] : [],
+      documentElement: { clientWidth: layout?.clientWidth ?? layout?.width }, createElement: name => name === 'video' ? {
       canPlayType: mime => {
         if (mime.includes('avc1')) return 'probably';
         if (mime.includes('vp09')) return webm === null ? '' : 'probably';
@@ -171,6 +188,8 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
       },
     } : { getContext: () => null } },
     screen, devicePixelRatio: dpr,
+    ...(layout ? { top: layout.embedded ? {} : globalThis, innerWidth: layout.width, innerHeight: layout.height,
+      visualViewport: { width: layout.visualWidth ?? layout.width, scale: layout.scale ?? 1 } } : {}),
     requestAnimationFrame: callback => { queueMicrotask(() => callback(time += interval)); return 1; },
     cancelAnimationFrame: () => {},
   })) {
@@ -180,6 +199,107 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
   }
   return hz => { interval = 1000 / hz; };
 }
+
+test('Safari 26.6.1 on iPhone 15 keeps both A16 models when the screen reports a shared bucket', async t => {
+  phoneBrowser(t, {
+    userAgent: phone.userAgent.replace('Version/26.0', 'Version/26.6.1'),
+    screen: { width: 414, height: 896, orientation: { type: 'portrait-primary' } },
+    layout: { width: 393, height: 695, meta: 'width=device-width, initial-scale=1' },
+    webm: '', gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false },
+      features: new Set(['texture-compression-astc']) }) },
+  });
+  const { detect } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 11 Pro Max'] });
+  const device = await detect();
+  assert.equal(device.label, 'iPhone 14 Pro / iPhone 15');
+  assert.equal(device.family, 'iPhone');
+  assert.equal(device.formFactor.type, 'phone');
+  assert.equal(device.model, null);
+  assert.equal(device.modelCode, null);
+  assert.equal(device.match, 'family');
+  assert.equal(device.modelDiagnostics.reason, 'screen-bucket');
+  assert.equal(device.modelDiagnostics.observed.gpuBc, false);
+  assert.deepEqual(device.modelDiagnostics.candidates, ['iPhone 14 Pro', 'iPhone 15']);
+  assert.ok(device.modelDiagnostics.evidence.includes('layout-width'));
+  assert.deepEqual(device.modelDiagnostics.observed.screen, [414, 896, 3]);
+  assert.deepEqual(device.modelDiagnostics.observed.layoutViewport, [393, 695]);
+  assert.equal((await detect({ appleIdentifier: 'A3090' })).label, 'iPhone 15');
+});
+
+for (const [scenario, scale, clientWidth, visualWidth] of [
+  ['pinch zoom', 1.15, 393, 342],
+  ['layout overflow', 1, 393, 410],
+  ['disagreeing document width', 1, 390, 393],
+]) {
+  test(`a screen bucket cannot resolve an iPhone pair using ${scenario}`, async t => {
+    phoneBrowser(t, { screen: { width: 414, height: 896, orientation: { type: 'portrait-primary' } },
+      layout: { width: 393, height: 695, scale, clientWidth, visualWidth, meta: 'width=device-width, initial-scale=1' },
+      gpu: { requestAdapter: async () => ({ info: { vendor: 'apple' }, features: new Set(['texture-compression-astc']) }) } });
+    const result = await createDetector(await serve(t, staticPage)).detect();
+    assert.equal(result.model, null);
+    assert.equal(result.modelDiagnostics.reason, 'screen-bucket');
+    assert.equal(result.modelDiagnostics.candidates, undefined);
+  });
+}
+
+for (const [layoutWidth, version, hardware, expected] of [
+  [393, 26, { av1: false }, null],
+  [393, 26, { gpuBc: true }, 'iPhone 15 Pro / iPhone 16'],
+  [430, 27, { gpuBc: true, av1: true, refreshHz: 67 }, 'iPhone 15 Pro Max / iPhone 16 Plus'],
+  [428, 26, { gpuBc: false }, null], // Three compatible phones, not a truncated pair.
+  [411, 26, { gpuBc: false }, null], // No exact layout mode.
+]) {
+  test(`shared Safari screen bucket at ${layoutWidth}px with ${JSON.stringify(hardware)} → ${expected ?? 'unresolved model'}`, async t => {
+    const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 14 Plus'] });
+    const result = await identify({ ...phone, userAgent: safari(18, version), width: 414, height: 896,
+      layoutViewport: [layoutWidth, 700], layoutAtUnitScale: true, ...hardware });
+    assert.equal(result.label, expected ?? 'iPhone');
+    assert.equal(result.model, null);
+    assert.deepEqual(result.modelDiagnostics.candidates, expected?.split(' / '));
+  });
+}
+
+test('a same-width Safari bucket cannot mislabel a zoomed iPhone 11 as an SE', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...phone, width: 375, height: 667, dpr: 2, layoutViewport: [375, 640],
+    layoutAtUnitScale: true, gpuBc: false, av1: false });
+  assert.equal(result.model, null);
+  assert.equal(result.modelDiagnostics.reason, 'screen-bucket');
+  assert.equal(result.modelDiagnostics.candidates, undefined);
+});
+
+test('a fast panel plus BC and a 430px layout can estimate a 15 Pro Max from a shared Safari screen report', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...phone, width: 414, height: 896, layoutViewport: [430, 700], layoutAtUnitScale: true,
+    gpuBc: true, av1: true, refreshHz: 120 });
+  assert.equal(result.model, 'iPhone 15 Pro Max');
+  assert.equal(result.match, 'estimated');
+  assert.equal(result.modelCode, null);
+  assert.equal(result.estimate.confidence, 'low');
+  assert.ok(result.estimate.evidence.includes('layout-width'));
+});
+
+for (const [scenario, orientation, width, height, embedded, meta] of [
+  ['native 414px layout', 'portrait-primary', 414, 700, false, 'width=device-width, initial-scale=1'],
+  ['narrow iframe', 'portrait-primary', 393, 700, true, 'width=device-width, initial-scale=1'],
+  ['landscape with side insets', 'landscape-primary', 808, 300, false, 'width=device-width, initial-scale=1'],
+  ['fixed-width layout', 'portrait-primary', 393, 700, false, 'width=393, initial-scale=1'],
+]) {
+  test(`a genuine 414×896 display is not demoted by ${scenario}`, async t => {
+    phoneBrowser(t, { screen: { width: 414, height: 896, orientation: { type: orientation } },
+      layout: { width, height, embedded, meta } });
+    const result = await createDetector(await serve(t, staticPage)).detect();
+    assert.equal(result.model, 'iPhone 11 Pro Max');
+    assert.equal(result.modelDiagnostics, undefined);
+  });
+}
+
+test('conflicting hardware and codec signals do not produce a pair under a screen bucket', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...phone, width: 414, height: 896, layoutViewport: [393, 695], layoutAtUnitScale: true, gpuBc: false, av1: true });
+  assert.equal(result.modelDiagnostics.candidates, undefined);
+  assert.equal(result.model, null);
+  assert.ok(result.modelDiagnostics.evidence.includes('signal-conflict'));
+});
 
 test('positive WebGPU subgroups separate the two modern iPhone SE models', async t => {
   let features = new Set(['texture-compression-astc', 'subgroups']);

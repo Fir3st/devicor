@@ -212,7 +212,7 @@ export function identity(s) {
     [/\bCrOS\b/,'ChromeOS'], [/\bLinux\b/,'Linux']];
   const uaFamily = families.find(([re]) => re.test(ua))?.[1];
   const platforms = { macOS: 'Mac', iOS: 'Apple', Windows: 'Windows', 'Chrome OS': 'ChromeOS', Linux: 'Linux' };
-  const hintFamily = Object.hasOwn(platforms, s.platform) ? platforms[s.platform] : null;
+  const hintFamily = Object.prototype.hasOwnProperty.call(platforms, s.platform) ? platforms[s.platform] : null;
   // Linux in a desktop-mode UA can conceal ChromeOS. Other explicit device tokens win.
   const family = (uaFamily === 'Linux' && hintFamily === 'ChromeOS' ? hintFamily : uaFamily) ?? hintFamily;
   const code = androidModel(s.modelHint);
@@ -269,13 +269,27 @@ export async function browserSignals() {
   }
   const high = hints && await boundedProbe(() => hints.getHighEntropyValues?.(keys));
   const appleIdentifier = nativeAppleId();
+  const screen = globalThis.screen;
+  const portrait = screen?.orientation?.type?.startsWith('portrait') ??
+    (globalThis.orientation === 0 || Math.abs(globalThis.orientation) === 180);
+  const doc = globalThis.document;
+  const viewport = globalThis.top === globalThis && portrait ? doc?.querySelectorAll?.('meta[name="viewport"]') : null;
+  const directives = viewport?.length === 1 ? viewport[0].content.toLowerCase().split(',').map(part => part.replace(/\s/g, '')) : [];
+  // Compare only a top-level device-width layout in portrait: browser chrome
+  // affects height, landscape can have side insets, and pinch zoom affects visualViewport.
+  const deviceWidth = directives.filter(part => part.startsWith('width=')).join() === 'width=device-width';
+  const unitScale = directives.filter(part => part.startsWith('initial-scale=')).join() === 'initial-scale=1';
+  const layoutViewport = deviceWidth && unitScale ? [globalThis.innerWidth, globalThis.innerHeight] : undefined;
+  const visual = globalThis.visualViewport;
+  const layoutAtUnitScale = !!layoutViewport && Math.abs(visual?.scale - 1) <= 0.001 &&
+    Math.abs(visual.width - layoutViewport[0]) <= 1 && doc?.documentElement?.clientWidth === layoutViewport[0];
   return { userAgent: nav?.userAgent, platform: hints?.platform ?? high?.platform, modelHint: high?.model,
     mobile: hints?.mobile, formFactors: high?.formFactors, maxTouchPoints: nav?.maxTouchPoints,
     platformVersion: high?.platformVersion, architecture: high?.architecture, bitness: high?.bitness,
     logicalProcessors: nav?.hardwareConcurrency, memoryGiB: nav?.deviceMemory,
-    multipleDisplays: globalThis.screen?.isExtended,
+    multipleDisplays: screen?.isExtended,
     appleIdentifier, appleIdentifierSource: appleIdentifier ? 'native-bridge' : undefined,
-    width: globalThis.screen?.width, height: globalThis.screen?.height, dpr: globalThis.devicePixelRatio };
+    width: screen?.width, height: screen?.height, dpr: globalThis.devicePixelRatio, layoutViewport, layoutAtUnitScale };
 }
 
 // UA Client Hints use HTTP Structured Field strings, not raw UA tokens.

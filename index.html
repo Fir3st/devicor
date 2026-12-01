@@ -42,12 +42,13 @@
   <p>Detect your device type and, when possible, its model. Devicor works with computers, tablets, phones, TVs, and XR headsets. Nothing to install.</p>
   <section aria-labelledby="live">
     <div class="row"><h2 id="live">Your device</h2><button id="run" type="button" hidden>Run again</button></div>
-    <div role="status" aria-live="polite" aria-atomic="true"><div id="form-factor"></div><div id="label"></div><div id="meta"></div></div>
+    <div role="status" aria-live="polite" aria-atomic="true"><div id="form-factor"></div><div id="label">Detection requires a supported browser</div><div id="meta"></div></div>
     <p id="note" hidden></p>
     <details>
       <summary>Signals</summary>
       <dl>
         <dt>Screen</dt><dd id="screen"></dd>
+        <dt hidden>Layout viewport</dt><dd id="viewport" hidden></dd>
         <dt>Model basis</dt><dd id="source"></dd>
         <dt hidden>Type basis</dt><dd id="type-basis" hidden></dd>
         <dt hidden>OS</dt><dd id="os" hidden></dd>
@@ -87,11 +88,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.2",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.2",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.2",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.2",
-    "./signals.js": "./signals.js?v=3.4.0-preview.2"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.3",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.3",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.3",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.3",
+    "./signals.js": "./signals.js?v=3.4.0-preview.3"
   }
 }
 </script>
@@ -104,13 +105,12 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
   const ua = document.querySelector('#ua');
   const screenLine = document.querySelector('#screen');
   const source = document.querySelector('#source');
-  const diagnostics = Object.fromEntries(['type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gamut', 'codec', 'cadence', 'catalog']
+  const diagnostics = Object.fromEntries(['viewport', 'type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gamut', 'codec', 'cadence', 'catalog']
     .map(id => [id, document.getElementById(id)]));
   const form = document.querySelector('#lookup-form');
   const input = document.querySelector('#identifier');
   const lookup = document.querySelector('#lookup');
-  const { createDetector } = await import('./devicor.js');
-  const detector = createDetector();
+  let detector;
   const support = value => value === true ? 'Yes' : value === false ? 'No' : 'Unknown';
   const playback = value => value === '' ? 'no' : value ?? 'not checked';
   const chassisEvidence = { 'form-factor': 'form-factor hint', 'laptop-gpu': 'laptop GPU', battery: 'battery signal',
@@ -128,7 +128,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
   const modelEvidence = { gpu: 'Named chip', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
-    ios: 'OS compatibility',
+    ios: 'OS compatibility', 'screen-bucket': 'Possible Safari screen-size bucket', 'layout-width': 'Layout width at 1×', av1: 'AV1 support',
     'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence' };
 
   function signal(name, value) {
@@ -155,6 +155,9 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     let guidance = '';
     if (macGenerationUnresolved) {
       guidance = 'The GPU limit narrows the match, but the chip generation is still unknown.';
+    } else if (used.includes('screen-bucket')) {
+      guidance = used.includes('layout-width') ? 'Safari reports a shared screen size. The estimate uses layout width and hardware signals.'
+        : 'Safari may report a shared screen size. The available signals do not narrow it to one or two models.';
     } else if (device.modelDiagnostics?.reason === 'ambiguous') {
       guidance = 'More than one model matches these browser signals.';
     } else if (!device.model && (device.modelCode || device.family === 'iPhone' || device.family === 'Apple Vision' || device.deviceType === 'tablet' || hardware)) {
@@ -165,6 +168,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     note.hidden = !guidance;
     source.textContent = basis || device.source || '—';
     const observed = ['iPhone', 'iPad'].includes(device.family) ? profile?.observed : null;
+    signal('viewport', observed?.layoutViewport ? observed.layoutViewport.join(' × ') + ' CSS px' : null);
     signal('type-basis', typeEvidence[factor.source] ?? factor.source ?? 'No distinguishing signal');
     signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · browser version signal` : hardware?.os);
     signal('arch', hardware?.architecture);
@@ -216,26 +220,36 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     }
   }
 
-  form.addEventListener('submit', async event => {
+  async function lookupIdentifier(event) {
     event.preventDefault();
     const value = input.value.trim();
     if (!value) return;
     lookup.textContent = 'Looking up…';
     const device = await detector.identify({ appleIdentifier: value });
     lookup.textContent = `${device.label} · ${device.match}${device.modelCode ? ` · ${device.modelCode}` : ''}`;
-  });
-
-  button.addEventListener('click', run);
-  let runNumber = 0;
-  document.documentElement.addEventListener('devicor:bridge-ready', run);
-  run();
-
-  // Optional model lookup links never override the live result above.
-  const declared = new URLSearchParams(location.search).get('model');
-  if (declared) {
-    form.closest('details').open = true;
-    const lookupResult = await detector.identify({ modelName: declared, modelNameSource: 'shortcut' });
-    lookup.textContent = lookupResult.model ? `Supplied model: ${lookupResult.label}` : 'No matching Apple model.';
   }
+
+  let runNumber = 0;
+  async function start() {
+    label.textContent = 'Detecting…';
+    const { createDetector } = await import('./devicor.js');
+    detector = createDetector();
+    form.addEventListener('submit', lookupIdentifier);
+    button.addEventListener('click', run);
+    document.documentElement.addEventListener('devicor:bridge-ready', run);
+    run();
+
+    // Optional model lookup links never override the live result above.
+    const declared = new URLSearchParams(location.search).get('model');
+    if (declared) {
+      form.closest('details').open = true;
+      const lookupResult = await detector.identify({ modelName: declared, modelNameSource: 'shortcut' });
+      lookup.textContent = lookupResult.model ? `Supplied model: ${lookupResult.label}` : 'No matching Apple model.';
+    }
+  }
+  start().catch(error => {
+    console.error('Devicor could not start', error);
+    if (!detector) label.textContent = 'Detection unavailable';
+  });
 </script>
 </html>

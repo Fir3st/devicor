@@ -19,7 +19,7 @@ function validPage(doc, part) {
   const rows = Object.values(doc.entries);
   if (part === 'iphone' || part === 'ipad') {
     return rows.length > 0 && rows.length <= 300 && Array.isArray(doc.salesOrder) &&
-      doc.salesOrder.length <= rows.length && doc.salesOrder.every(name => typeof name === 'string' && Object.hasOwn(doc.entries, name)) &&
+      doc.salesOrder.length <= rows.length && doc.salesOrder.every(name => typeof name === 'string' && Object.prototype.hasOwnProperty.call(doc.entries, name)) &&
       rows.every(p => p && Array.isArray(p.displays) && p.displays.length > 0 && p.displays.length <= 12 &&
         p.displays.every(m => Array.isArray(m) && m.length === 4 && m.slice(0, 3).every(n => Number.isFinite(n) && n > 0) &&
           m[0] <= m[1] && (m[3] === 'standard' || m[3] === 'scaled')) &&
@@ -38,7 +38,7 @@ function validPage(doc, part) {
       ['laptop', 'desktop'].includes(p.chassis) && Array.isArray(p.displays) && p.displays.length <= 12 &&
       p.displays.every(m => Array.isArray(m) && m.length === 2 && m.every(n => Number.isInteger(n) && n > 0) && m[0] >= m[1]));
   }
-  if (part.startsWith('android-') && Object.hasOwn(doc, 'modelTypes')) {
+  if (part.startsWith('android-') && Object.prototype.hasOwnProperty.call(doc, 'modelTypes')) {
     const types = doc.modelTypes;
     if (!types || typeof types !== 'object' || Array.isArray(types) || !Object.values(types).every(type => type === 'tablet')) return false;
   }

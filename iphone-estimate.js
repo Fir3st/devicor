@@ -97,13 +97,39 @@ function frameCadence() {
 
 const isFast = hz => hz >= 85 && hz <= 125;
 
-function screenMatches(entries, [w, h, dpr]) {
+// WebKit's iOS WebPage::screenSizeForFingerprintingProtections returns the first
+// fixed size whose width is at least the portrait width, or the largest bucket.
+// Match the public grouping independently of the current CSS layout width.
+const screenBuckets = [[320, 568], [375, 667], [390, 844], [414, 896]];
+
+function screenBucket(entries, [w, h, dpr], layoutWidth, compatibleOS) {
+  if (!Number.isFinite(layoutWidth) || layoutWidth <= 0) return null;
+  const bucket = screenBuckets.find(([width, height]) => w === width && h === height);
+  if (!bucket) return null;
+  if (Math.abs(w - layoutWidth) > 1) return bucket;
+  // Width can agree even when WebKit rounded the height, e.g. 375 × 812 @ 2
+  // and 375 × 667 @ 2 both report 375 × 667 under the fixed-size mapping.
+  const heightCollision = Object.values(entries).some(p => compatibleOS(p) && p.displays.some(([width, height, scale]) =>
+    width === w && height !== h && Math.abs(dpr - scale) <= 0.05));
+  return heightCollision ? bucket : null;
+}
+
+function screenMatches(entries, [w, h, dpr], bucket, layoutWidth) {
   const matches = [];
   for (const [name, profile] of Object.entries(entries)) {
     let best;
     for (const [width, height, scale, mode] of profile.displays) {
-      const dx = Math.abs(w - width), dy = Math.abs(h - height), ds = Math.abs(dpr - scale);
-      if (dx > 1 || dy > 1 || ds > 0.05) continue;
+      if (Math.abs(dpr - scale) > 0.05) continue;
+      if (bucket) {
+        const group = screenBuckets.find(([upper]) => width <= upper) ?? screenBuckets.at(-1);
+        if (group !== bucket) continue;
+        const layoutMatch = width === layoutWidth;
+        best = { name, profile, distance: 0, layoutMatch };
+        if (layoutMatch) break;
+        continue;
+      }
+      const dx = Math.abs(w - width), dy = Math.abs(h - height);
+      if (dx > 1 || dy > 1) continue;
       const distance = dx + dy;
       if (!best || distance < best.distance || (distance === best.distance && mode === 'standard')) {
         best = { name, profile, mode, distance };
@@ -115,10 +141,22 @@ function screenMatches(entries, [w, h, dpr]) {
 }
 
 export async function estimateAppleMobile(doc, display, signals, probe, order, family) {
-  let matches = screenMatches(doc.entries, display);
-  if (!matches.length) return null;
-  const evidence = ['screen'];
+  const ua = signals.userAgent;
+  const safari = safariVersion(ua);
+  const layout = Array.isArray(signals.layoutViewport) ? signals.layoutViewport : [];
+  const [layoutWidth, layoutHeight] = layout;
+  const version = iosVersion(ua, family);
+  const ios = version?.major ?? null;
+  const compatibleOS = p => !ios || (ios >= p.ios[0] && (!p.ios[1] || ios <= p.ios[1]) &&
+    (ios > p.ios[0] || p.minIOSMinor == null || version.minor == null || version.minor >= p.minIOSMinor));
+  const bucket = family === 'iPhone' && safari?.major >= 26 ? screenBucket(doc.entries, display, layoutWidth, compatibleOS) : null;
+  let matches = screenMatches(doc.entries, display, bucket, layoutWidth);
+  const evidence = [bucket ? 'screen-bucket' : 'screen'];
   let conflict = false;
+  const versionLabel = version?.minor == null ? ios?.toString() ?? null : `${ios}.${version.minor}`;
+  const geometry = bucket ? { screen: display, layoutViewport: [layoutWidth, layoutHeight ?? null] } : {};
+  const noMatch = bucket ? { model: null, reason: 'screen-bucket', evidence, observed: { ios, iosVersion: versionLabel, ...geometry } } : null;
+  if (!matches.length) return noMatch;
 
   function narrow(reason, compatible, strict = false) {
     const next = matches.filter(({ profile }) => compatible(profile));
@@ -127,19 +165,15 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     matches = next;
   }
 
-  const ua = signals.userAgent;
-  const version = iosVersion(ua, family);
-  const ios = version?.major ?? null;
-  if (ios) narrow('ios', p => ios >= p.ios[0] && (!p.ios[1] || ios <= p.ios[1]) &&
-    (ios > p.ios[0] || p.minIOSMinor == null || version.minor == null || version.minor >= p.minIOSMinor), true);
-  if (!matches.length) return null;
+  if (ios) narrow('ios', compatibleOS, true);
+  if (!matches.length) return noMatch;
 
   let chip = typeof signals.chip === 'string' && signals.chip.trim();
   if (!chip && new Set(matches.map(m => m.profile.chip)).size > 1) {
     chip = appleChip(signals.gpuRenderer ?? (probe ? webGLRenderer() : null));
   }
   if (chip) narrow('gpu', p => !p.chip || p.chip.toLowerCase() === chip.toLowerCase(), true);
-  if (!matches.length) return null;
+  if (!matches.length) return noMatch;
 
   const varies = trait => matches.some(m => m.profile[trait] === true) && matches.some(m => m.profile[trait] === false);
   // A frozen iPhone OS token still establishes a lower bound for probing in a WebView.
@@ -180,11 +214,25 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     const distance = Math.min(...matches.map(m => m.distance));
     matches = matches.filter(m => m.distance === distance);
   }
-  const versionLabel = version?.minor == null ? ios?.toString() ?? null : `${ios}.${version.minor}`;
   const observed = { ios, iosVersion: versionLabel,
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
-    av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null };
+    av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null, ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
+  if (bucket) {
+    const diagnostics = { model: null, reason: 'screen-bucket', evidence, observed };
+    // The width can distinguish catalog layout modes, but not supply a screen
+    // height or resolve a bucket by itself. Require separate hardware evidence.
+    const corroborated = chip || evidence.some(key => ['gpu-bc', 'gpu-subgroups', 'refresh-rate'].includes(key));
+    if (!conflict && signals.layoutAtUnitScale === true && corroborated) {
+      const compatible = matches.filter(match => match.layoutMatch);
+      if (compatible.length > 0 && compatible.length <= 2) {
+        evidence.push('layout-width');
+        if (compatible.length === 1) return { model: compatible[0].name, confidence: 'low', evidence, observed };
+        diagnostics.candidates = compatible.map(({ name }) => name).sort();
+      }
+    }
+    return diagnostics;
+  }
 
   // The browser reports dimensions, not whether Display Zoom is on. Neither
   // that setting nor a model's popularity or release date resolves a tie.

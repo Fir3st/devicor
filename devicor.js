@@ -125,7 +125,7 @@ export function createDetector({ estimateIPhone = true, estimateIPad = true, est
       const { model, ...basis } = estimate;
       if (!model) {
         // Matching phone profiles can still distinguish the form factor for a desktop UA.
-        if (couldBePhone) Object.assign(result, { family: estimatedFamily, label: estimatedFamily,
+        if (couldBePhone && (basis.reason !== 'screen-bucket' || basis.candidates)) Object.assign(result, { family: estimatedFamily, label: estimatedFamily,
           deviceType: 'phone', match: 'family', source: 'iphone-profile' });
         return { ...result, label: basis.candidates?.join(' / ') ?? result.label, modelDiagnostics: basis };
       }
@@ -145,7 +145,7 @@ export function createDetector({ estimateIPhone = true, estimateIPad = true, est
     const { doc, status } = await read(id.apple ? 'apple' : androidPart(key));
     result.catalogStatus = status;
     result.catalogRevision = doc?.revision ?? null;
-    let pairs = key && doc && Object.hasOwn(doc.entries, key) ? doc.entries[key] : null;
+    let pairs = key && doc && Object.prototype.hasOwnProperty.call(doc.entries, key) ? doc.entries[key] : null;
     if (!pairs && id.apple && id.modelName && doc) {
       const named = appleNameIndex(doc).get(normalizedName(id.modelName));
       if (named?.size === 1) pairs = [...named.values()];
@@ -155,7 +155,7 @@ export function createDetector({ estimateIPhone = true, estimateIPad = true, est
     if (family === 'Android') {
       const device = field(signals.androidDevice)?.toLowerCase();
       const compound = key + '\0' + device;
-      if (device && Object.hasOwn(doc.entries, compound)) {
+      if (device && Object.prototype.hasOwnProperty.call(doc.entries, compound)) {
         pairs = doc.entries[compound];
         result.source += '+device';
       }
