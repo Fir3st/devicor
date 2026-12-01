@@ -28,7 +28,7 @@ jobs:
       - name: Assemble the static site
         run: |
           mkdir _site
-          cp index.html devicor.js signals.js catalog-store.js iphone-estimate.js _site/
+          cp index.html devicor.js signals.js catalog-store.js iphone-estimate.js desktop.js _site/
           cp -R catalog _site/
       - uses: actions/upload-pages-artifact@v4
         with:

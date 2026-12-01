@@ -20,6 +20,8 @@
   h2 { margin: 0; font: 600 .85rem/1.5 ui-monospace, monospace; }
   button { background: none; border: 0; padding: .25rem 0; text-decoration: underline; font: inherit; cursor: pointer; }
   #label { margin: .85rem 0 .15rem; font-size: clamp(2.6rem, 8vw, 4.8rem); line-height: 1.05; font-weight: 550; letter-spacing: -.055em; overflow-wrap: anywhere; }
+  #form-factor:not(:empty) { margin-top: .9rem; color: var(--accent); font-weight: 650; }
+  #form-factor:not(:empty) + #label { margin-top: .3rem; }
   #meta { color: var(--muted); font: .9rem/1.6 ui-monospace, monospace; margin: .55rem 0 .35rem; }
   #note { color: var(--muted); font-size: .92rem; margin: .65rem 0 1.2rem; }
   pre { margin: .9rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.65 ui-monospace, monospace; }
@@ -37,20 +39,29 @@
 </style>
 <main>
   <header><h1>Devicor</h1><a href="https://github.com/Fir3st/devicor">GitHub ↗</a></header>
-  <p>Devicor identifies your device model in the browser. On iPhone it picks one best estimate when the model isn't reported.</p>
+  <p>Detect your device type and, when possible, its model. Devicor works with computers, tablets, phones, TVs, and XR headsets. Nothing to install.</p>
   <section aria-labelledby="live">
     <div class="row"><h2 id="live">Your device</h2><button id="run" type="button" hidden>Run again</button></div>
-    <div role="status" aria-live="polite" aria-atomic="true"><div id="label"></div><div id="meta"></div></div>
-    <p id="note" hidden>Not enough browser data to estimate a model.</p>
+    <div role="status" aria-live="polite" aria-atomic="true"><div id="form-factor"></div><div id="label"></div><div id="meta"></div></div>
+    <p id="note" hidden></p>
     <details>
       <summary>Signals</summary>
       <dl>
         <dt>Screen</dt><dd id="screen"></dd>
-        <dt>Basis</dt><dd id="source"></dd>
-        <dt>GPU</dt><dd id="gpu">—</dd>
-        <dt>AV1 video</dt><dd id="codec">—</dd>
-        <dt>Frame cadence</dt><dd id="cadence">—</dd>
-        <dt>Catalog</dt><dd id="catalog">—</dd>
+        <dt>Model basis</dt><dd id="source"></dd>
+        <dt hidden>Type basis</dt><dd id="type-basis" hidden></dd>
+        <dt hidden>OS</dt><dd id="os" hidden></dd>
+        <dt hidden>Architecture</dt><dd id="arch" hidden></dd>
+        <dt hidden>CPU / RAM</dt><dd id="compute" hidden></dd>
+        <dt hidden>Chassis</dt><dd id="chassis" hidden></dd>
+        <dt hidden>Touch</dt><dd id="touch" hidden></dd>
+        <dt hidden>Displays</dt><dd id="displays" hidden></dd>
+        <dt hidden>GPU</dt><dd id="gpu" hidden></dd>
+        <dt hidden>GPU texture limit</dt><dd id="gpu-limit" hidden></dd>
+        <dt hidden>Color gamut</dt><dd id="gamut" hidden></dd>
+        <dt hidden>AV1 video</dt><dd id="codec" hidden></dd>
+        <dt hidden>Frame cadence</dt><dd id="cadence" hidden></dd>
+        <dt hidden>Catalog</dt><dd id="catalog" hidden></dd>
         <dt>User agent</dt><dd id="ua"></dd>
       </dl>
     </details>
@@ -59,8 +70,8 @@
   <section aria-labelledby="example"><h2 id="example">Example</h2>
 <pre><code>import { detectDevice } from './devicor.js';
 
-const { label, match } = await detectDevice();
-console.log(label, match); // iPhone 15, estimated</code></pre>
+const { formFactor, label } = await detectDevice();
+console.log(formFactor.type, formFactor.confidence, label);</code></pre>
   </section>
   <details>
     <summary>Test an Apple identifier</summary>
@@ -72,18 +83,29 @@ console.log(label, match); // iPhone 15, estimated</code></pre>
     <p id="lookup" role="status" aria-live="polite"></p>
   </details>
 </main>
+<!-- Keep all demo imports on the same release; an older library may omit fields this page uses. -->
+<script type="importmap">
+{
+  "imports": {
+    "./devicor.js": "./devicor.js?v=3.2.2",
+    "./catalog-store.js": "./catalog-store.js?v=3.2.2",
+    "./desktop.js": "./desktop.js?v=3.2.2",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.2.2",
+    "./signals.js": "./signals.js?v=3.2.2"
+  }
+}
+</script>
 <script type="module">
   const button = document.querySelector('#run');
   const label = document.querySelector('#label');
+  const formFactor = document.querySelector('#form-factor');
   const meta = document.querySelector('#meta');
   const note = document.querySelector('#note');
   const ua = document.querySelector('#ua');
   const screenLine = document.querySelector('#screen');
   const source = document.querySelector('#source');
-  const gpu = document.querySelector('#gpu');
-  const codec = document.querySelector('#codec');
-  const cadence = document.querySelector('#cadence');
-  const catalog = document.querySelector('#catalog');
+  const diagnostics = Object.fromEntries(['type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gamut', 'codec', 'cadence', 'catalog']
+    .map(id => [id, document.getElementById(id)]));
   const form = document.querySelector('#lookup-form');
   const input = document.querySelector('#identifier');
   const lookup = document.querySelector('#lookup');
@@ -91,18 +113,73 @@ console.log(label, match); // iPhone 15, estimated</code></pre>
   const detector = createDetector();
   const support = value => value === true ? 'Yes' : value === false ? 'No' : 'Unknown';
   const playback = value => value === '' ? 'no' : value ?? 'not checked';
+  const chassisEvidence = { 'form-factor': 'form-factor hint', 'laptop-gpu': 'laptop GPU', battery: 'battery signal',
+    'mac-profile': 'Mac hardware profile', 'mac-screen': 'Mac display profile', 'reported-model': 'reported model',
+    'mac-cpu-ceilings': 'Reported CPU count rules out the matching Mac laptops' };
+  const typeEvidence = { ...chassisEvidence, 'desktop-ua+touch': 'Desktop user agent and multitouch',
+    'android-model-catalog': 'Verified Android model type in the catalog', 'xr-user-agent': 'Headset user agent',
+    'hbbtv-user-agent': 'HbbTV terminal user agent',
+    'android-tablet-ua': 'Android tablet user-agent format', 'client-hints': 'Browser form-factor hint',
+    'mac-laptop-prior': 'Mac notebook sales; no distinguishing chassis signal',
+    'pc-laptop-prior': 'PC notebook shipments; no distinguishing chassis signal',
+    'chromeos-laptop-prior': 'Laptops are the main ChromeOS form factor; no distinguishing chassis signal' };
+  const typeTitles = { desktop: 'Desktop computer', computer: 'Computer · chassis unknown', mobile: 'Mobile device',
+    unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
+  const modelEvidence = { gpu: 'Named chip', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
+    'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
+    'standard-configuration': 'Standard configuration tie-break' };
+
+  function signal(name, value) {
+    const row = diagnostics[name];
+    row.textContent = value ?? '';
+    row.hidden = row.previousElementSibling.hidden = value == null;
+  }
 
   function show(device) {
     label.textContent = device.label;
-    meta.textContent = device.estimate ? `Estimated · ${device.estimate.confidence} confidence` : `Type: ${device.deviceType} · Match: ${device.match}`;
-    note.hidden = !(device.family === 'iPhone' && device.match === 'family');
-    source.textContent = device.estimate?.evidence.join(' · ') ?? device.source ?? '—';
-    const observed = device.estimate?.observed;
-    gpu.textContent = observed ? `WebGPU BC: ${support(observed.gpuBc)}${observed.chip ? ` · ${observed.chip}` : ''}` : '—';
-    codec.textContent = observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +
-      (observed.av1Media ? ` · Media Capabilities: ${observed.av1Media}` : '') : '—';
-    cadence.textContent = observed?.frameHz != null ? `${observed.frameHz} fps observed` : '—';
-    catalog.textContent = device.catalogRevision ? `${device.catalogRevision} · ${device.catalogStatus}` : '—';
+    const { hardware, formFactor: factor } = device;
+    const mac = hardware?.macProfile;
+    const used = device.estimate?.evidence ?? mac?.evidence ?? [];
+    const basis = used.map(key => modelEvidence[key] ?? key).join(' · ');
+    const prior = factor.source?.endsWith('-prior');
+    const typeTitle = typeTitles[factor.type] ?? (factor.type[0].toUpperCase() + factor.type.slice(1));
+    formFactor.textContent = prior ? `${typeTitle} · fallback estimate`
+      : factor.confidence === 'low' || factor.confidence === 'medium' ? `${typeTitle} · ${factor.confidence}-confidence estimate` : typeTitle;
+    meta.textContent = device.estimate ? `Model estimated · ${device.estimate.confidence} confidence`
+      : device.model ? 'Model reported' : mac?.generation ? `${mac.generation} series estimate · ${basis}` : '';
+    let guidance = '';
+    if (used.includes('standard-configuration')) {
+      guidance = 'Hardware and display fit this MacBook size and series. The chip variant shown is the standard configuration, not a browser report.';
+    } else if (mac?.displayCanHelp) {
+      guidance = (prior && mac.generation ? 'These hardware signals do not distinguish a notebook from a desktop. ' : '') +
+        'If your Mac has a built-in display, move this window there and select Run again to check that display.';
+    } else if (!device.model && (device.modelCode || device.family === 'iPhone' || device.deviceType === 'tablet' || hardware)) {
+      guidance = device.modelCode ? 'The browser reported a code, but it did not identify a unique model.'
+        : 'The browser did not provide enough information to identify a specific model.';
+    }
+    note.textContent = guidance;
+    note.hidden = !guidance;
+    source.textContent = basis || device.source || '—';
+    const observed = ['iphone-profile', 'ipad-profile'].includes(device.source) ? device.estimate?.observed : null;
+    signal('type-basis', typeEvidence[factor.source] ?? factor.source ?? 'No distinguishing signal');
+    signal('os', hardware?.os);
+    signal('arch', hardware?.architecture);
+    signal('compute', [hardware?.logicalProcessors && `${hardware.logicalProcessors} logical processors reported`,
+      hardware?.memoryGiB && `RAM bucket: ${hardware.memoryGiB} GiB`].filter(Boolean).join(' · ') || null);
+    signal('chassis', hardware?.chassis ? `${hardware.chassis} · ${chassisEvidence[hardware.chassisSource]}` : null);
+    signal('touch', hardware?.touch != null ? support(hardware.touch) : null);
+    signal('displays', hardware?.multipleDisplays ? 'Multiple displays reported' : null);
+    const computerGpu = hardware?.gpuApproximate ? `Approximate renderer · ${hardware.gpu}`
+      : hardware?.gpu ?? (hardware?.chip ? `Apple ${hardware.chip}` : null);
+    signal('gpu', observed ? `WebGPU BC: ${support(observed.gpuBc)}${observed.chip ? ` · ${observed.chip}` : ''}` : computerGpu);
+    signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);
+    signal('gamut', observed?.p3 ? 'Display P3' : null);
+    signal('codec', observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +
+      (observed.av1Media ? ` · Media Capabilities: ${observed.av1Media}` : '')
+      : mac?.av1PowerEfficient === true ? '4K decode reported power-efficient' : null);
+    signal('cadence', observed ? observed.frameHz != null ? `${observed.frameHz} fps observed` : 'Not checked or unavailable' : null);
+    signal('catalog', device.catalogRevision ? `${device.catalogRevision} · ${device.catalogStatus}`
+      : device.catalogStatus === 'unavailable' ? 'Unavailable' : null);
   }
 
   function environment() {
@@ -113,14 +190,18 @@ console.log(label, match); // iPhone 15, estimated</code></pre>
   async function run() {
     const current = ++runNumber;
     button.disabled = true;
+    formFactor.textContent = '';
     label.textContent = 'Detecting…';
     meta.textContent = '';
     note.hidden = true;
+    source.textContent = '—';
+    for (const name of Object.keys(diagnostics)) signal(name, null);
     environment();
     try {
       const device = await detector.detect();
       if (current === runNumber) show(device);
-    } catch {
+    } catch (error) {
+      console.error('Devicor detection failed', error);
       if (current === runNumber) label.textContent = 'Detection unavailable';
     } finally {
       if (current === runNumber) {

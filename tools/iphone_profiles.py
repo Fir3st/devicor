@@ -43,14 +43,16 @@ def product_name(name):
 
 
 class DisplayTable(HTMLParser):
-    def __init__(self):
+    def __init__(self, family='iPhone'):
         super().__init__()
+        self.family = family
         self.cells = self.cell = None
         self.modes = defaultdict(set)
+        self.dates = {}
 
     def handle_starttag(self, tag, attrs):
         if tag == 'tr':
-            self.cells = [] if dict(attrs).get('data-family') == 'iPhone' else None
+            self.cells = [] if dict(attrs).get('data-family') == self.family else None
         elif tag == 'td' and self.cells is not None:
             self.cell = []
 
@@ -66,7 +68,9 @@ class DisplayTable(HTMLParser):
             name, *cells = self.cells
             fields = dict(cell.split(':', 1) for cell in cells if ':' in cell)
             dpr = float(fields['Scale Factor'])
-            modes = self.modes[product_name(name).casefold()]
+            key = product_name(name).casefold() if self.family == 'iPhone' else name
+            modes = self.modes[key]
+            self.dates[key] = fields.get('Release Date')
             modes.add((int(fields['Logical Width']), int(fields['Logical Height']), dpr, 'standard'))
             for field in ('Display Zoom', 'More Space'):
                 if value := fields.get(field, '').strip():

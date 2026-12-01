@@ -9,12 +9,23 @@ import time
 from collections import defaultdict
 from pathlib import Path
 from urllib.request import Request, urlopen
+from computer_profiles import IPAD_ORDER, ipad_page, mac_page
 from iphone_profiles import DISPLAYS, MODEL_ORDER, iphone_page
 
 
 GOOGLE = 'https://storage.googleapis.com/play_public/supported_devices.csv'
 APPLEDB = 'https://api.appledb.dev/device/main.json'
 DEFAULT_DIR = Path(__file__).resolve().parents[1] / 'catalog'
+
+# Brand-qualified tablet lines verified against manufacturer product/support pages (see README).
+# Google Play itself lists model names, not form factors. Never infer a type for the rest of the feed.
+ANDROID_TABLETS = {
+    'samsung': re.compile(r'(?:samsung )?galaxy tab\b'),
+    'huawei': re.compile(r'(?:huawei )?(?:mediapad|matepad)\b'),
+    'asus': re.compile(r'(?:asus )?memo pad\b'),
+    'google': re.compile(r'pixel (?:tablet|c)$'),
+    'walton': re.compile(r'walpad 8g(?: pro)?$'),
+}
 
 
 def download(url, limit):
@@ -54,6 +65,16 @@ def android_pages(raw):
     return pages
 
 
+def android_model_types(entries):
+    # Key by the selected brand/model pair, not by an OEM code that several devices can share.
+    types = {}
+    for brand, model in {tuple(pair) for pairs in entries.values() for pair in pairs}:
+        tablet = ANDROID_TABLETS.get(brand.lower())
+        if tablet and tablet.match(' '.join(model.lower().split())):
+            types[brand + '\0' + model] = 'tablet'
+    return types
+
+
 def apple_page(devices):
     entries = defaultdict(set)
     for item in devices:
@@ -75,12 +96,17 @@ def build():
     # Catch empty/truncated feeds and upstream column/unit changes before publication.
     if (sum(map(len, pages.values())) < 30_000 or
             ('Samsung', 'Galaxy S23 Ultra') not in pages[android_part('sm-s918b')]['sm-s918b'] or
+            ('Huawei', 'Huawei MediaPad T5') not in pages[android_part('ags2-l09')]['ags2-l09'] or
+            ('Walton', 'WALPAD 8G') not in pages[android_part('walpad_8g')]['walpad_8g'] or
             ('Apple', 'iPhone 14 Pro') not in apple['iphone15,2'] or
             ('Apple', 'iPhone 14 Pro') not in apple['a2890'] or
             ('AOC', 'M10c') not in pages[android_part('m10')]['m10\0m10c'] or len(apple) < 700):
         raise ValueError('Source completeness/known-device check failed')
     pages['apple'] = apple
-    pages['iphone'] = iphone_page(devices, download(DISPLAYS, 4_000_000).decode('utf-8'))
+    display_html = download(DISPLAYS, 4_000_000).decode('utf-8')
+    pages['iphone'] = iphone_page(devices, display_html)
+    pages['ipad'] = ipad_page(devices, display_html)
+    pages['mac'] = mac_page(devices)
     return pages
 
 
@@ -91,16 +117,20 @@ def publish(pages, directory):
     with tempfile.TemporaryDirectory(dir=directory) as work:
         for part, entries in pages.items():
             target = directory / (part + '.json')
-            if part == 'iphone':
+            if part in ('iphone', 'ipad'):
                 # Normalize tuples for comparison against the previous JSON revision.
                 entries = {name: {**profile, 'displays': [list(mode) for mode in profile['displays']]}
                            for name, profile in entries.items()}
-            else:
+            elif part != 'mac':
                 entries = {k: [list(pair) for pair in sorted(v)] for k, v in entries.items()}
             prev = json.loads(target.read_text('utf-8')) if target.exists() else None
             doc = dict(schema=1, part=part, entries=entries)
-            if part == 'iphone':
-                doc['salesOrder'] = [name for name in MODEL_ORDER if name in entries]
+            if part in ('iphone', 'ipad'):
+                order = MODEL_ORDER if part == 'iphone' else IPAD_ORDER
+                doc['salesOrder'] = [name for name in order if name in entries]
+            elif part.startswith('android-'):
+                # Keep the original pairs readable by older detector versions.
+                doc['modelTypes'] = android_model_types(entries)
             if prev and all(prev.get(k) == v for k, v in doc.items()):
                 continue
             if prev:

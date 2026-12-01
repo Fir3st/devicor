@@ -17,7 +17,7 @@ async function serve(t, handler) {
   return { catalogURL: `http://127.0.0.1:${server.address().port}/`, requests };
 }
 
-const staticPage = path => /^\/(apple|iphone|android-[0-3][0-9a-f])\.json$/.test(path)
+const staticPage = path => /^\/(apple|iphone|ipad|mac|android-[0-3][0-9a-f])\.json$/.test(path)
   ? readFile(new URL('../catalog' + path, import.meta.url)) : null;
 const safari = (os, version = os) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os}_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version}.0 Mobile/15E148 Safari/604.1`;
 const phone = { userAgent: safari(18, 26), width: 393, height: 852, dpr: 3 };
@@ -232,9 +232,600 @@ test('iPad desktop mode is not inferred from dimensions alone', async t => {
   const mac = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)', width: 1024, height: 1366, dpr: 2 };
   assert.equal((await identify(mac)).family, 'Mac');
   const tablet = await identify({ ...mac, maxTouchPoints: 5 });
-  assert.equal(tablet.label, 'Apple');
-  assert.equal(tablet.model, null);
+  assert.equal(tablet.family, 'iPad');
+  assert.equal(tablet.deviceType, 'tablet');
   assert.equal((await identify({ userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X)' })).deviceType, 'tablet');
+});
+
+const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Safari/605.1.15';
+const windowsUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36';
+const ipad = { userAgent: macUA, maxTouchPoints: 5, width: 1180, height: 820, dpr: 2 };
+
+test('iPad desktop mode combines an explicit chip with orientation-independent display modes', async t => {
+  const api = await serve(t, staticPage);
+  const result = await createDetector(api).identify({ ...ipad, chip: 'M3' });
+  assert.equal(result.model, 'iPad Air 11-inch (M3)');
+  assert.equal(result.modelCode, null);
+  assert.equal(result.match, 'estimated');
+  assert.ok(result.estimate.evidence.includes('gpu'));
+  assert.deepEqual(api.requests, ['/ipad.json']);
+});
+
+test('iPad estimates preserve reported IDs and can be disabled independently', async t => {
+  const api = await serve(t, staticPage);
+  const detector = createDetector({ ...api, estimateIPad: false });
+  const unreported = await detector.identify(ipad);
+  assert.equal(unreported.label, 'iPad');
+  assert.equal(unreported.match, 'family');
+  assert.deepEqual(api.requests, []);
+  const reported = await detector.identify({ ...ipad, appleIdentifier: 'iPad16,3' });
+  assert.match(reported.model, /iPad Pro 11-inch \(M4\)/);
+  assert.equal(reported.match, 'reported');
+  assert.deepEqual(api.requests, ['/apple.json']);
+});
+
+test('iPad mini with a shared display uses BC before the popularity or release prior', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...ipad, width: 744, height: 1133, gpuBc: false });
+  assert.equal(result.model, 'iPad mini (6th generation)');
+  assert.ok(result.estimate.evidence.includes('gpu-bc'));
+});
+
+test('iPadOS compatibility rules out unreleased and unsupported iPad generations', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const size = { width: 810, height: 1080, dpr: 2 };
+  const ua = os => `Mozilla/5.0 (iPad; CPU OS ${os}_0 like Mac OS X) AppleWebKit/605.1.15`;
+  assert.equal((await identify({ ...size, userAgent: ua(13) })).model, 'iPad (7th generation)');
+  assert.equal((await identify({ ...size, userAgent: ua(26), chip: 'A10' })).model, null);
+});
+
+test('iPad base model shares a panel with iPad Air; missing signals use a low-confidence usage prior', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify(ipad);
+  assert.equal(result.model, 'iPad (A16)');
+  assert.equal(result.estimate.confidence, 'low');
+  assert.ok(result.estimate.evidence.includes('usage-prior'));
+});
+
+test('positive Display P3 support distinguishes iPad Air from an sRGB iPad with the same screen size', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...ipad, p3: true });
+  assert.equal(result.model, 'iPad Air 11-inch (M3)');
+  assert.ok(result.estimate.evidence.includes('display-p3'));
+  assert.equal((await identify({ ...ipad, p3: true, chip: 'A16' })).model, 'iPad (A16)');
+});
+
+test('fast iPad cadence separates a Pro from the same chip and standard iPad Air display size', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const display = { ...ipad, width: 1024, height: 1366, chip: 'M2' };
+  const fast = await identify({ ...display, refreshHz: 120 });
+  assert.equal(fast.model, 'iPad Pro 12.9-inch (6th generation)');
+  assert.ok(fast.estimate.evidence.includes('refresh-rate'));
+  assert.equal((await identify({ ...display, refreshHz: 60 })).model, 'iPad Air 13-inch (M2)');
+  assert.equal((await identify({ ...display, multipleDisplays: true })).label, 'iPad');
+});
+
+test('Mac chip plus panel separates size and line without treating Intel in the UA as the chip', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const result = await identify({ userAgent: macUA, gpuRenderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)',
+    width: 1470, height: 956, dpr: 2 });
+  assert.equal(result.model, 'MacBook Air (13-inch, M4, 2025)');
+  assert.equal(result.match, 'estimated');
+  assert.equal(result.estimate.confidence, 'low');
+  assert.equal(result.hardware.chassis, 'laptop');
+  assert.deepEqual(result.estimate.evidence, ['gpu', 'screen']);
+  assert.deepEqual(api.requests, ['/mac.json']);
+});
+
+test('Mac with a shared chip and an external display does not assume the laptop panel', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { userAgent: macUA, chip: 'M4', width: 1470, height: 956, dpr: 2, multipleDisplays: true };
+  const external = await identify(input);
+  assert.equal(external.model, null);
+  assert.equal(external.hardware.chip, 'M4');
+  assert.equal(external.hardware.chassis, null);
+  const battery = await identify({ ...input, hasBattery: true });
+  assert.equal(battery.model, null);
+  assert.equal(battery.hardware.chassis, 'laptop');
+});
+
+test('a chip unique to one Mac model does not need screen evidence', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ userAgent: macUA, chip: 'M1 Ultra', multipleDisplays: true });
+  assert.equal(result.model, 'Mac Studio (M1 Ultra)');
+  assert.equal(result.hardware.chassis, 'desktop');
+  assert.equal(result.estimate.confidence, 'medium');
+});
+
+test('a Mac with a redacted GPU never receives a generation from screen dimensions alone', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ userAgent: macUA, gpuRenderer: 'Apple GPU', width: 1512, height: 982, dpr: 2 });
+  assert.equal(result.label, 'MacBook Pro');
+  assert.equal(result.match, 'family');
+  assert.equal(result.model, null);
+});
+
+const firefoxMac = {
+  userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0',
+  gpuRenderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1), or similar',
+  width: 3440, height: 1440, dpr: 1,
+};
+const m5Firefox = { ...firefoxMac, logicalProcessors: 18, webgpuTexture2D: 32767, av1PowerEfficient: true };
+
+test('real Firefox observations on the ultrawide narrow to the M5 series, not a specific chip or chassis', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify(m5Firefox);
+  assert.equal(result.label, 'Mac (M5 series)');
+  assert.equal(result.match, 'family');
+  assert.equal(result.hardware.macProfile.generation, 'M5');
+  assert.ok(result.hardware.macProfile.evidence.includes('webgpu-texture'));
+  assert.ok(result.hardware.macProfile.evidence.includes('cpu-capacity'));
+  assert.equal(result.hardware.macProfile.displayCanHelp, true);
+  assert.equal(result.hardware.chip, null);
+  assert.equal(result.hardware.chassis, null);
+  assert.equal(result.model, null);
+  assert.equal(result.formFactor.source, 'mac-laptop-prior');
+});
+
+test('rechecking on the 14-inch panel adds model and notebook evidence without claiming the chip was read', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  await identify(m5Firefox);
+  const panel = { ...m5Firefox, width: 1800, height: 1169, dpr: 2 };
+  const result = await identify(panel);
+  assert.equal(result.model, 'MacBook Pro (14-inch, M5 Pro)');
+  assert.equal(result.match, 'estimated');
+  assert.equal(result.modelCode, null);
+  assert.equal(result.estimate.confidence, 'low');
+  assert.ok(result.estimate.evidence.includes('standard-configuration'));
+  assert.deepEqual(result.formFactor, { type: 'laptop', source: 'mac-screen', confidence: 'low' });
+  assert.equal(result.hardware.chip, null);
+  const extended = await identify({ ...panel, multipleDisplays: true });
+  assert.equal(extended.model, null);
+  assert.equal(extended.hardware.chassis, null);
+  assert.deepEqual(api.requests, ['/mac.json']);
+});
+
+test('a lower texture report and CPU cap cannot identify an older Apple generation or exclude faster Macs', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const lowerTexture = await identify({ ...m5Firefox, webgpuTexture2D: 16384 });
+  assert.equal(lowerTexture.hardware.macProfile.generation, null); // M3 Ultra still fits 18 reported threads.
+  assert.ok(!lowerTexture.hardware.macProfile.evidence.includes('webgpu-texture'));
+  const capped = await identify({ ...m5Firefox, logicalProcessors: 8 });
+  assert.equal(capped.hardware.macProfile.generation, null); // M6 and M5 can both report 8.
+  assert.equal(capped.model, null);
+  assert.equal(capped.hardware.chassis, null);
+});
+
+test('unsupported AV1 is not negative chip evidence; impossible CPU and GPU combinations do not pick a profile', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const missingDecoder = await identify({ ...m5Firefox, av1PowerEfficient: false });
+  assert.equal(missingDecoder.hardware.macProfile.generation, 'M5');
+  const conflict = await identify({ ...m5Firefox, logicalProcessors: 64 });
+  assert.equal(conflict.hardware.macProfile?.generation ?? null, null);
+  assert.equal(conflict.model, null);
+  assert.equal(conflict.hardware.chassis, null);
+});
+
+test('a future Mac without verified specs is not excluded by the capability filter', async t => {
+  const doc = JSON.parse(await staticPage('/mac.json'));
+  doc.entries['Future MacBook Pro'] = { chip: 'M7 Pro', line: 'MacBook Pro', chassis: 'laptop', displays: [] };
+  const api = await serve(t, p => p === '/mac.json' ? JSON.stringify(doc) : null);
+  const result = await createDetector(api).identify(m5Firefox);
+  assert.equal(result.hardware.macProfile.generation, null);
+  assert.equal(result.model, null);
+});
+
+for (const [fallback, expected] of [[false, 'Mac Studio (M1 Ultra)'], [true, null]]) {
+  test(`only a hardware WebGPU adapter can identify a named chip without WebGL (fallback: ${fallback})`, async t => {
+    t.mock.getter(globalThis, 'navigator', () => ({ userAgent: firefoxMac.userAgent, gpu: { requestAdapter: async () => ({
+      info: { description: 'Apple M1 Ultra', isFallbackAdapter: fallback }, limits: { maxTextureDimension2D: 16384 },
+    }) } }));
+    const result = await createDetector(await serve(t, staticPage)).detect();
+    assert.equal(result.model, expected);
+    assert.equal(result.hardware.chip, fallback ? null : 'M1 Ultra');
+    assert.equal(result.hardware.macProfile.webgpuTexture2D, fallback ? null : 16384);
+    assert.deepEqual(result.estimate?.evidence ?? [], fallback ? [] : ['webgpu-adapter']);
+  });
+}
+
+test('a fresh browser cache from before Mac capability profiles is revalidated once', async t => {
+  const api = await serve(t, staticPage);
+  const old = JSON.parse(await staticPage('/mac.json'));
+  for (const profile of Object.values(old.entries)) {
+    delete profile.cpuMax;
+    delete profile.metal;
+    delete profile.av1;
+  }
+  const records = new Map([[`devicor:1:${api.catalogURL}mac.json`, JSON.stringify({ checkedAt: Date.now(), doc: old })]]);
+  const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value) };
+  assert.equal((await createDetector({ ...api, storage }).identify(m5Firefox)).label, 'Mac (M5 series)');
+  assert.equal((await createDetector({ ...api, storage }).identify(m5Firefox)).label, 'Mac (M5 series)');
+  assert.deepEqual(api.requests, ['/mac.json']);
+});
+
+test('Firefox approximate Apple M1 renderer is not a chip identifier', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const result = await identify(firefoxMac);
+  assert.equal(result.label, 'Mac (Apple silicon)');
+  assert.equal(result.match, 'family');
+  assert.equal(result.model, null);
+  assert.equal(result.hardware.chip, null);
+  assert.equal(result.hardware.gpu, firefoxMac.gpuRenderer);
+  assert.equal(result.hardware.gpuApproximate, true);
+  assert.deepEqual(api.requests, []);
+});
+
+test('Firefox Mac with 18 logical processors returns a laptop estimate without claiming a chassis or chip', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const result = await identify({ ...firefoxMac, logicalProcessors: 18 });
+  assert.deepEqual(result.formFactor, { type: 'laptop', source: 'mac-laptop-prior', confidence: 'low' });
+  assert.equal(result.label, 'Mac (Apple silicon)');
+  assert.equal(result.model, null);
+  assert.equal(result.hardware.chip, null);
+  assert.equal(result.hardware.chassis, null);
+  assert.equal(result.deviceType, 'computer');
+  assert.deepEqual(api.requests, ['/mac.json']);
+});
+
+test('a masked 28-core Apple silicon Mac outranks the laptop default without guessing a model', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...firefoxMac, logicalProcessors: 28 });
+  assert.deepEqual(result.formFactor, { type: 'desktop', source: 'mac-cpu-ceilings', confidence: 'medium' });
+  assert.equal(result.model, null);
+  assert.equal(result.hardware.chip, null);
+  const contradictory = await identify({ ...firefoxMac, logicalProcessors: 28, hasBattery: true });
+  assert.equal(contradictory.formFactor.source, 'battery');
+  assert.equal(contradictory.model, null);
+});
+
+test('cannot rule out a laptop with stale catalog CPU ceilings', async t => {
+  let online = true;
+  const api = await serve(t, path => online ? staticPage(path) : null);
+  const { identify } = createDetector({ ...api, refreshAfterMs: 0 });
+  const signals = { ...firefoxMac, logicalProcessors: 24 };
+  await identify(signals);
+  online = false;
+  const result = await identify(signals);
+  assert.equal(result.catalogStatus, 'stale');
+  assert.notEqual(result.formFactor.source, 'mac-cpu-ceilings');
+  const staleGeneration = await identify(m5Firefox);
+  assert.equal(staleGeneration.hardware.macProfile?.generation ?? null, null);
+});
+
+test('a reported Mac mini in Firefox is a desktop before any laptop prior', async t => {
+  const api = await serve(t, staticPage);
+  const result = await createDetector(api).identify({ ...m5Firefox, appleIdentifier: 'Macmini9,1' });
+  assert.deepEqual(result.formFactor, { type: 'desktop', source: 'reported-model', confidence: 'high' });
+  assert.equal(result.match, 'reported');
+  assert.deepEqual(api.requests, ['/apple.json']);
+});
+
+test('macOS platform hint or a desktop Gecko UA keeps a multitouch Mac out of iPad estimation', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const touch = { maxTouchPoints: 10, width: 834, height: 1210, dpr: 2 };
+  const mac = await identify({ ...touch, userAgent: macUA, platform: 'macOS' });
+  assert.equal(mac.family, 'Mac');
+  assert.deepEqual(mac.formFactor, { type: 'laptop', source: 'mac-laptop-prior', confidence: 'low' });
+  const firefox = await identify({ ...touch, userAgent: firefoxMac.userAgent });
+  assert.equal(firefox.family, 'Mac');
+  const ipadResult = await identify({ ...ipad, chip: 'M3' });
+  assert.deepEqual(ipadResult.formFactor, { type: 'tablet', source: 'desktop-ua+touch', confidence: 'medium' });
+  assert.deepEqual(api.requests, ['/mac.json', '/ipad.json']);
+});
+
+test('an approximate renderer cannot override iPhone hardware evidence', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...phone, gpuRenderer: 'Apple A17 Pro, or similar', gpuBc: false });
+  assert.equal(result.model, 'iPhone 15');
+  assert.equal(result.estimate.observed.chip, null);
+});
+
+test('a reported Mac identity takes precedence and disabling estimates does not fetch a profile', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector({ ...api, estimateMac: false });
+  const external = { userAgent: macUA, chip: 'M1 Ultra' };
+  assert.equal((await identify(external)).model, null);
+  assert.deepEqual(api.requests, []);
+  const reported = await identify({ ...external, appleIdentifier: 'Mac14,2' });
+  assert.equal(reported.model, 'MacBook Air (M2, 2022)');
+  assert.equal(reported.match, 'reported');
+  assert.equal(reported.hardware.chassis, 'laptop');
+  assert.deepEqual(api.requests, ['/apple.json']);
+});
+
+test('a new Mac chip profile takes effect without changing JS; malformed refresh is rejected', async t => {
+  let doc = { schema: 1, part: 'mac', revision: 1, entries: {
+    'Mac Studio (M6 Ultra)': { chip: 'M6 Ultra', chassis: 'desktop', line: 'Mac Studio', displays: [] },
+  } };
+  const api = await serve(t, path => path === '/mac.json' ? JSON.stringify(doc) : null);
+  const { identify } = createDetector({ ...api, refreshAfterMs: 0 });
+  const signals = { userAgent: macUA, chip: 'M7 Ultra' };
+  assert.equal((await identify(signals)).model, null);
+  const profile = { chip: 'M7 Ultra', line: 'Mac Studio', chassis: 'desktop', displays: [] };
+  doc = { ...doc, revision: 2, entries: { ...doc.entries, 'Mac Studio (M7 Ultra)': profile } };
+  assert.equal((await identify(signals)).model, 'Mac Studio (M7 Ultra)');
+  doc = { ...doc, revision: 3, entries: { ...doc.entries, 'Mac Studio (M7 Ultra)': { ...profile, displays: [[1512]] } } };
+  const stale = await identify(signals);
+  assert.equal(stale.model, 'Mac Studio (M7 Ultra)');
+  assert.equal(stale.catalogRevision, 2);
+  assert.equal(stale.catalogStatus, 'stale');
+});
+
+test('Windows client hints distinguish Windows 11 without asserting an OEM or treating touch as a tablet', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const result = await identify({ userAgent: windowsUA, platformVersion: '13.0.0', architecture: 'arm', bitness: '64',
+    maxTouchPoints: 10, formFactors: ['Desktop'], gpuRenderer: 'Qualcomm Adreno X1-85' });
+  assert.equal(result.label, 'Windows 11 PC');
+  assert.equal(result.deviceType, 'computer');
+  assert.equal(result.hardware.touch, true);
+  assert.equal(result.hardware.architecture, 'ARM64');
+  assert.equal(result.hardware.chassis, null);
+  assert.equal(result.model, null);
+  assert.equal(result.brand, null);
+  assert.deepEqual(api.requests, []);
+});
+
+test('explicit laptop GPU and Tablet form factor outrank generic PC heuristics', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { userAgent: windowsUA, gpuRenderer: 'NVIDIA GeForce RTX 4060 Laptop GPU' };
+  const laptop = await identify(input);
+  assert.equal(laptop.label, 'Windows laptop');
+  assert.deepEqual(laptop.formFactor, { type: 'laptop', source: 'laptop-gpu', confidence: 'medium' });
+  const masked = await identify({ ...input, gpuRenderer: input.gpuRenderer + ', or similar' });
+  assert.equal(masked.label, 'Windows PC');
+  assert.deepEqual(masked.formFactor, { type: 'laptop', source: 'pc-laptop-prior', confidence: 'low' });
+  const tablet = await identify({ ...input, formFactors: ['Desktop', 'Tablet'] });
+  assert.equal(tablet.label, 'Windows tablet');
+  assert.equal(tablet.hardware.chassis, 'tablet');
+  assert.deepEqual(tablet.formFactor, { type: 'tablet', source: 'client-hints', confidence: 'high' });
+});
+
+test('ChromeOS does not assert a Chromebook chassis, while trusted integrations can supply an exact PC name', async t => {
+  const api = await serve(t, staticPage);
+  const detector = createDetector(api);
+  const chrome = await detector.identify({ userAgent: 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/143.0.0.0' });
+  assert.equal(chrome.label, 'ChromeOS computer');
+  assert.equal(chrome.hardware.chassis, null);
+  assert.deepEqual(chrome.formFactor, { type: 'laptop', source: 'chromeos-laptop-prior', confidence: 'low' });
+  const declared = await detector.fromHeaders(new Headers({ 'user-agent': windowsUA, 'x-devicor-model': 'ThinkPad T14 Gen 5',
+    'x-devicor-brand': 'Lenovo', 'sec-ch-ua-platform-version': '"10.0.0"' }));
+  assert.equal(declared.label, 'Lenovo ThinkPad T14 Gen 5');
+  assert.equal(declared.match, 'reported');
+  assert.equal(declared.hardware.os, 'Windows 10');
+  assert.deepEqual(declared.formFactor, { type: 'laptop', source: 'reported-model', confidence: 'high' });
+  assert.deepEqual(api.requests, []);
+});
+
+test('Facebook Windows app model metadata helps, but an opaque code or an untagged UA cannot name a PC', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const app = `${windowsUA} [FBAN/FBW;FBDV/WindowsDevice;FBMD/ThinkPad T14 Gen 5;FBID/desktop]`;
+  const laptop = await identify({ userAgent: app });
+  assert.equal(laptop.model, 'ThinkPad T14 Gen 5');
+  assert.equal(laptop.match, 'reported');
+  assert.equal(laptop.source, 'app-user-agent');
+  assert.deepEqual(laptop.formFactor, { type: 'laptop', source: 'reported-model', confidence: 'high' });
+  const desktop = await identify({ userAgent: app.replace('ThinkPad T14 Gen 5', 'ThinkCentre M90q') });
+  assert.equal(desktop.model, 'ThinkCentre M90q');
+  assert.equal(desktop.formFactor.type, 'desktop');
+  const mapped = await identify({ userAgent: app.replace('ThinkPad T14 Gen 5', '80VR') });
+  assert.equal(mapped.label, 'Lenovo Legion Y720-15IKB');
+  assert.equal(mapped.modelCode, '80VR');
+  assert.equal(mapped.formFactor.type, 'laptop');
+  const opaque = await identify({ userAgent: app.replace('ThinkPad T14 Gen 5', 'ZZ99') });
+  assert.equal(opaque.modelCode, 'ZZ99');
+  assert.equal(opaque.match, 'code');
+  assert.equal(opaque.model, null);
+  const conflictingBrand = await identify({ userAgent: app.replace('ThinkPad T14 Gen 5', '80VR;FBBR/Dell') });
+  assert.equal(conflictingBrand.model, null);
+  const untagged = await identify({ userAgent: app.replace('FBAN/FBW;', '') });
+  assert.equal(untagged.model, null);
+  assert.equal(untagged.hardware.chassis, null);
+  assert.deepEqual(api.requests, []);
+});
+
+test('a reported detachable PC line identifies a tablet without using touch or a browser hint', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ userAgent: windowsUA, modelName: 'Surface Pro 11th Edition' });
+  assert.equal(result.deviceType, 'tablet');
+  assert.deepEqual(result.formFactor, { type: 'tablet', source: 'reported-model', confidence: 'high' });
+});
+
+test('Android classifies tablet UA syntax and uses the existing hardware identifier catalog', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const tablet = await identify({ userAgent: reduced.replace(' Mobile', ''), modelHint: 'SM-X710' });
+  assert.equal(tablet.label, 'Samsung Galaxy Tab S9');
+  assert.equal(tablet.match, 'reported');
+  assert.equal(tablet.deviceType, 'tablet');
+  assert.deepEqual(tablet.formFactor, { type: 'tablet', source: 'android-model-catalog', confidence: 'high' });
+  assert.equal((await identify({ userAgent: reduced })).deviceType, 'mobile');
+  const desktop = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0 Safari/537.36', maxTouchPoints: 10 };
+  assert.equal((await identify({ ...desktop, platform: 'Android', modelHint: 'SM-X710' })).deviceType, 'tablet');
+  const linux = await identify({ ...desktop, platform: 'Linux' });
+  assert.equal(linux.family, 'Linux');
+  assert.deepEqual(linux.formFactor, { type: 'computer', source: null, confidence: null });
+});
+
+test('a verified MediaPad model outweighs Mobile in both Android headers', async t => {
+  const api = await serve(t, staticPage);
+  const { fromHeaders } = createDetector(api);
+  const result = await fromHeaders(new Headers({ 'user-agent': reduced, 'sec-ch-ua-platform': '"Android"',
+    'sec-ch-ua-model': '"AGS2-L09"', 'sec-ch-ua-form-factors': '"Mobile"' }));
+  assert.equal(result.label, 'Huawei MediaPad T5');
+  assert.equal(result.match, 'reported');
+  assert.equal(result.source, 'client-hints');
+  assert.equal(result.deviceType, 'tablet');
+  assert.deepEqual(result.formFactor, { type: 'tablet', source: 'android-model-catalog', confidence: 'high' });
+  assert.deepEqual(api.requests, ['/android-2a.json']);
+});
+
+test('the Walton model in a mobile-format Android UA is identified as a tablet', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ userAgent: reduced.replace('Android 10; K', 'Android 11; WALPAD_8G') });
+  assert.equal(result.label, 'Walton WALPAD 8G');
+  assert.equal(result.deviceType, 'tablet');
+  assert.equal(result.formFactor.source, 'android-model-catalog');
+});
+
+test('shared Android codes refine type only after variant filtering or when all matching models agree', async t => {
+  const base = { userAgent: reduced, modelHint: 'M10' };
+  const first = ['Example', 'Boreal'];
+  const second = ['Example', 'Cirrus'];
+  const untyped = ['Other', 'Aster'];
+  const page = { schema: 1, part: 'android-01', revision: 1,
+    entries: { m10: [first, second, untyped], 'm10\0slate': [second] },
+    modelTypes: { 'Example\0Boreal': 'tablet', 'Example\0Cirrus': 'tablet' } };
+  const { identify } = createDetector(await serve(t, path => path === '/android-01.json' ? JSON.stringify(page) : null));
+  const unresolved = await identify(base);
+  assert.equal(unresolved.deviceType, 'mobile');
+  assert.equal(unresolved.model, null);
+  const agreed = await identify({ ...base, brandHint: 'Example' });
+  assert.equal(agreed.match, 'code');
+  assert.equal(agreed.model, null);
+  assert.equal(agreed.deviceType, 'tablet');
+  assert.equal(agreed.formFactor.source, 'android-model-catalog');
+  const variant = await identify({ ...base, androidDevice: 'slate' });
+  assert.equal(variant.model, 'Cirrus');
+  assert.equal(variant.deviceType, 'tablet');
+  const conflicting = await identify({ ...base, androidDevice: 'slate', brandHint: 'Other' });
+  assert.equal(conflicting.model, null);
+  assert.equal(conflicting.deviceType, 'mobile');
+});
+
+test('a pre-type Android cache refreshes once and still works as an offline fallback', async t => {
+  let online = false;
+  const api = await serve(t, path => online ? staticPage(path) : null);
+  const old = JSON.parse(await staticPage('/android-2a.json'));
+  delete old.modelTypes;
+  const records = new Map([[`devicor:1:${api.catalogURL}android-2a.json`, JSON.stringify({ checkedAt: Date.now(), doc: old })]]);
+  const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value) };
+  const signals = { userAgent: reduced, modelHint: 'AGS2-L09' };
+  const offline = await createDetector({ ...api, storage }).identify(signals);
+  assert.equal(offline.catalogStatus, 'stale');
+  assert.equal(offline.label, 'Huawei MediaPad T5');
+  assert.equal(offline.deviceType, 'mobile');
+  online = true;
+  const updated = await createDetector({ ...api, storage }).identify(signals);
+  assert.equal(updated.deviceType, 'tablet');
+  assert.equal(updated.catalogStatus, 'current');
+  assert.equal((await createDetector({ ...api, storage }).identify(signals)).deviceType, 'tablet');
+  assert.deepEqual(api.requests, ['/android-2a.json', '/android-2a.json']);
+});
+
+test('malformed Android type metadata cannot replace the last valid catalog', async t => {
+  let page = JSON.parse(await staticPage('/android-2a.json'));
+  const api = await serve(t, path => path === '/android-2a.json' ? JSON.stringify(page) : null);
+  const { identify } = createDetector({ ...api, refreshAfterMs: 0 });
+  const input = { userAgent: reduced, modelHint: 'AGS2-L09' };
+  const first = await identify(input);
+  page = { ...page, revision: page.revision + 1, modelTypes: { 'Huawei\0Huawei MediaPad T5': 'arbitrary' } };
+  const result = await identify(input);
+  assert.equal(result.catalogStatus, 'stale');
+  assert.equal(result.catalogRevision, first.catalogRevision);
+  assert.equal(result.deviceType, 'tablet');
+});
+
+const questUA = 'Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/39.2 Chrome/136.0 VR Safari/537.36';
+const picoUA = 'Mozilla/5.0 (X11; Linux x86_64; PICO 4 OS5.4.0 like Quest) AppleWebKit/537.36 (KHTML, like Gecko) PicoBrowser/3.3.22 Chrome/105.0 VR Safari/537.36 OculusBrowser/7.0';
+const lgTvUA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/38.0 Safari/537.36 HbbTV/1.2.1 (+DRM; LGE; 55UJ6307-ZA; WEBOS3.5 04.70.45; W3_K3LP;)';
+
+test('the Quest 3 UA identifies XR but leaves the shared 3/3S code unresolved', async t => {
+  const api = await serve(t, staticPage);
+  const { fromHeaders } = createDetector(api);
+  const result = await fromHeaders(new Headers({ 'user-agent': questUA, 'sec-ch-ua-form-factors': '"Desktop"' }));
+  assert.equal(result.label, 'Meta Quest 3 series');
+  assert.equal(result.brand, 'Meta');
+  assert.equal(result.model, null);
+  assert.equal(result.modelCode, 'Quest 3');
+  assert.equal(result.match, 'code');
+  assert.deepEqual(result.formFactor, { type: 'xr', source: 'xr-user-agent', confidence: 'high' });
+  assert.deepEqual(api.requests, []);
+});
+
+test('Pico compatibility markers do not override the headset model in the system comment', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const pico = await identify({ userAgent: picoUA });
+  assert.equal(pico.label, 'PICO 4');
+  assert.equal(pico.deviceType, 'xr');
+  assert.equal(pico.brand, 'PICO');
+  assert.equal(pico.match, 'reported');
+  const quest = await identify({ userAgent: questUA.replace('Quest 3)', 'Quest 2)').replace('X11; Linux x86_64', 'Linux; Android 10') });
+  assert.equal(quest.label, 'Meta Quest 2');
+  assert.equal(quest.deviceType, 'xr');
+  assert.equal(quest.match, 'reported');
+  const generic = await identify({ userAgent: questUA.replace('; Quest 3', '') });
+  assert.equal(generic.deviceType, 'xr');
+  assert.equal(generic.model, null);
+  const ordinary = await identify({ userAgent: questUA.replace('; Quest 3', '').replace(' OculusBrowser/39.2', '') });
+  assert.equal(ordinary.deviceType, 'computer');
+  assert.deepEqual(api.requests, []);
+});
+
+test('HbbTV optional metadata reports a terminal model without a catalog lookup', async t => {
+  const api = await serve(t, staticPage);
+  const { identify } = createDetector(api);
+  const tv = await identify({ userAgent: lgTvUA });
+  assert.equal(tv.label, 'LG 55UJ6307-ZA');
+  assert.equal(tv.model, '55UJ6307-ZA');
+  assert.equal(tv.match, 'reported');
+  assert.deepEqual(tv.formFactor, { type: 'tv', source: 'hbbtv-user-agent', confidence: 'high' });
+  const androidTv = await identify({ userAgent: lgTvUA.replace('Web0S; Linux/SmartTV', 'Linux; Android 12; K'),
+    formFactors: ['Mobile'] });
+  assert.equal(androidTv.label, 'LG 55UJ6307-ZA');
+  assert.equal(androidTv.deviceType, 'tv');
+  assert.deepEqual(api.requests, []);
+});
+
+for (const comment of ['(+DRM; LGE; ; WEBOS3.5;)', '(; ; 55UJ6307-ZA; 01.23;)', '(; LGE; Unknown; 01.23;)', '(; LGE; 55UJ6307-ZA']) {
+  test(`HbbTV remains a TV terminal without usable model fields: ${comment}`, async t => {
+    const api = await serve(t, staticPage);
+    const { identify } = createDetector(api);
+    const result = await identify({ userAgent: lgTvUA.replace(/\(\+DRM.*$/, comment) });
+    assert.equal(result.deviceType, 'tv');
+    assert.equal(result.match, 'family');
+    assert.equal(result.model, null);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test('live Windows detection uses real browser fields and treats a default battery report as unknown', async t => {
+  const nav = { userAgent: windowsUA, hardwareConcurrency: 12, deviceMemory: 8, userAgentData: { platform: 'Windows', mobile: false,
+    getHighEntropyValues: async keys => {
+      assert.ok(keys.includes('platformVersion') && keys.includes('architecture') && keys.includes('bitness'));
+      return { platformVersion: '13.0.0', architecture: 'x86', bitness: '64' };
+    } }, getBattery: async () => ({ charging: true, level: 1 }) };
+  t.mock.getter(globalThis, 'navigator', () => nav);
+  const { detect } = createDetector(await serve(t, staticPage));
+  const plugged = await detect();
+  assert.equal(plugged.label, 'Windows 11 PC');
+  assert.equal(plugged.hardware.architecture, 'x86-64');
+  assert.equal(plugged.hardware.logicalProcessors, 12);
+  assert.equal(plugged.hardware.memoryGiB, 8);
+  assert.equal(plugged.hardware.battery, null);
+  nav.getBattery = async () => ({ charging: false, level: 0.8 });
+  const portable = await detect();
+  assert.equal(portable.hardware.chassis, 'portable');
+  assert.equal(portable.hardware.chassisSource, 'battery');
+  assert.equal(portable.match, 'family');
+});
+
+test('an unanswered client-hint request does not block a Windows result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.getter(globalThis, 'navigator', () => ({ userAgent: windowsUA,
+    userAgentData: { platform: 'Windows', getHighEntropyValues: () => new Promise(() => {}) } }));
+  const pending = createDetector({ storage: null }).detect();
+  t.mock.timers.tick(180);
+  const result = await pending;
+  assert.equal(result.label, 'Windows PC');
+  assert.equal(result.hardware.architecture, null);
 });
 
 test('Android uses actual Client Hint, then legacy model field if the API refuses', async t => {

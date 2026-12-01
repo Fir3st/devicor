@@ -32,6 +32,6 @@ jobs:
           commit-message: Refresh device catalog
           title: Refresh device catalog
           body: |
-            Updated model mappings and display profiles from Google Play, AppleDB and iOS Resolution. The generator's checks and the detector tests passed against this snapshot.
+            Updated model mappings, known Android tablet types, and iPhone, iPad and Mac profiles. The generator's checks and the detector tests passed against this snapshot.
 
             Merge to publish the new catalog to GitHub Pages.

@@ -1,23 +1,23 @@
 # Devicor
 
-Devicor returns one device model from the browser. It uses reported identifiers first and estimates the most likely iPhone model when Safari hides the identifier. Visitors don't need to install anything or grant permissions.
+Devicor identifies phones, tablets, computers, TV terminals, and XR headsets in the browser. It returns a reported model when available, one grounded estimate for supported Apple hardware, or the most specific device description the browser supports. Visitors don't need to install anything or grant permissions.
 
 **[Try it on your device](https://fir3st.github.io/devicor/)**
 
 ## Browser usage
 
-Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, and the `catalog/` directory to the same directory on your HTTPS site. Deploy the four modules and catalog together. No build step, API key, or runtime dependencies are required.
+Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, `desktop.js`, and the `catalog/` directory to the same directory on your HTTPS site. Deploy the five modules and catalog together. No build step, API key, or runtime dependencies are required.
 
 ```html
 <script type="module">
   import { detectDevice } from './devicor.js';
 
-  const device = await detectDevice();
-  console.log(device.label, device.deviceType, device.match);
+  const { label, formFactor } = await detectDevice();
+  console.log(formFactor.type, formFactor.confidence, label);
 </script>
 ```
 
-| Reported information | `label` | `match` |
+| Available information | `label` | `match` |
 | --- | --- | --- |
 | Native Apple identifier `iPhone15,4` or model number `A3090` | `iPhone 15` | `reported` |
 | Facebook or Messenger `FBDV/iPhone15,4` | `iPhone 15` | `reported` |
@@ -26,11 +26,58 @@ Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, and t
 | Safari, 393 × 852 CSS px at DPR 3, no AV1, no measured fast refresh | `iPhone 15` | `estimated` |
 | Same display and no AV1, measured 120 Hz | `iPhone 14 Pro` | `estimated` |
 | Same display, WebGPU reports BC texture support, no measured fast refresh | `iPhone 16` | `estimated` |
+| iPad Safari desktop UA, touch, 820 × 1180 at DPR 2, reported M3 chip | `iPad Air 11-inch (M3)` | `estimated` |
+| Mac, M4 renderer, 1470 × 956 at DPR 2 | `MacBook Air (13-inch, M4, 2025)` | `estimated` |
+| macOS Firefox, masked GPU, 32K WebGPU texture limit, 18 reported processors, external monitor | `Mac (M5 series)` | `family` |
+| Same signals and a matching 14-inch MacBook Pro display mode | `MacBook Pro (14-inch, M5 Pro)` | `estimated` |
+| Windows 11 Client Hints and an explicitly named laptop GPU | `Windows 11 laptop` | `family` |
+| Facebook's Windows app reports `FBMD/80VR` | `Lenovo Legion Y720-15IKB` | `reported` |
+| Android tablet with model `SM-X710` | `Samsung Galaxy Tab S9` | `reported` |
 | Android model `SM-S918B` | `Samsung Galaxy S23 Ultra` | `reported` |
 | Android model `M10` and brand `AOC` | `AOC M10c` | `reported` |
 | Android model `M10` alone | `M10` | `code` |
+| Android model `AGS2-L09` in a `Mobile` UA | `Huawei MediaPad T5` (`tablet`) | `reported` |
+| `OculusBrowser` with the shared `Quest 3` device token | `Meta Quest 3 series` (`xr`) | `code` |
+| PICO 4 device token with `like Quest` and `OculusBrowser` compatibility markers | `PICO 4` (`xr`) | `reported` |
+| HbbTV terminal reports `LGE; 55UJ6307-ZA` | `LG 55UJ6307-ZA` (`tv`) | `reported` |
 
-Use `label` for display. For **model-level analytics**, keep `estimated` and `reported` separate. `reported` means a supplied identifier or model name maps to one catalog entry, not that the physical device was authenticated. Other match levels are `code`, `family`, `type`, and `unknown`.
+Use `label` for display. For **model-level analytics**, keep `estimated` and `reported` separate. `reported` means a supplied identifier resolves in a catalog or the source explicitly names the model, not that the physical device was authenticated. Other match levels are `code`, `family`, `type`, and `unknown`. A `family` result can include hardware or a product line without claiming a specific model.
+
+## Device type without a model
+
+Read `formFactor.type` for the best available physical type, such as `laptop`, `desktop`, `tablet`, or `phone`. `deviceType` retains the broader category for compatibility. `formFactor.source` explains the choice, and `formFactor.confidence` is `high` for a strong report, `medium` for evidence-based inference, `low` for weak evidence or a market default, and `null` when the type is unresolved. These are evidence grades, not probabilities. Market defaults do not populate `hardware.chassis` or change `model`.
+
+For example, an estimate of the M5 series doesn't distinguish [MacBook Pro](https://support.apple.com/en-us/126319) from a [Mac mini](https://support.apple.com/en-us/128108) or [Mac Studio](https://support.apple.com/en-us/128107) with matching hardware. The type can still be `{ type: 'laptop', source: 'mac-laptop-prior', confidence: 'low' }` while `model`, `hardware.chip`, and `hardware.chassis` are `null`. If the hardware constraints leave only desktop profiles, a CPU count can support a desktop estimate. A positive battery signal prevents that CPU-only conclusion.
+
+If the signals cannot distinguish laptop from desktop, Devicor uses [CIRP Mac sales](https://cirpapple.substack.com/p/macbook-pro-vs-macbook-air-what-can), [Omdia PC shipments](https://omdia.tech.informa.com/pr/2026/oct/global-pc-shipments-fall-21percent-in-3q26-as-pull-forward-demand-subsides), and the [IDC ChromeOS form-factor overview](https://services.google.com/fh/files/misc/idc_business_value_of_chrome_os_paper.pdf) as ordinal defaults for Mac, Windows, and ChromeOS respectively. These samples do not measure your visitors. Filter out `source` values ending in `-prior` if your application needs hardware-based results. With no suitable default, for example on generic Linux without further signals, Devicor returns `computer` rather than choosing a chassis arbitrarily.
+
+## Tablets and computers
+
+- **iPad:** Safari can send a Macintosh user-agent. Devicor checks multitouch and screen size before using iPad profiles. An explicit ID wins; otherwise it combines screen/DPR and iPadOS compatibility with an exposed chip, WebGPU BC, positive fast cadence, corroborated AV1, and positive [Display P3 support](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/color-gamut). Display Zoom modes are included. Remaining ties prefer a standard mode, then [observed iPad app usage](https://telemetrydeck.com/survey/apple/iPad/models/) (2026-10-26), then release date. Wi-Fi, storage and regional variants are not inferred. See Apple's [iPad model guide](https://support.apple.com/en-us/108043) and [iPadOS compatibility list](https://support.apple.com/guide/ipad/ipad-models-compatible-with-ipados-27-ipad213a25b2/ipados).
+- **Mac:** See the capability-based matching below. The profile catalog covers Apple silicon Macs; a reported identifier can also resolve Intel Macs.
+- **Windows, Linux, ChromeOS:** Browsers do not normally expose the OEM, system model, or chassis. The `Desktop` client hint means a personal computer, not a physical desktop. Devicor reads available OS and architecture hints, the active hardware renderer, touch, and form-factor hints. [Windows 11 needs a platform-version hint](https://learn.microsoft.com/en-us/microsoft-edge/web-platform/how-to-detect-win11); `Windows NT 10.0` alone cannot distinguish Windows 10 from 11. A GPU explicitly labeled `Laptop GPU` suggests a laptop; a positive [battery reading](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/getBattery) suggests a portable computer but can also come from a UPS. Missing battery data never implies a desktop, and touch alone never implies a tablet. A reported product line such as ThinkPad, ThinkCentre, or Surface Pro can identify the chassis; a generic OS name cannot.
+- **Android tablets:** The model catalog records a type for verified tablet lines. When all entries matching the available model code, brand, and `Build.DEVICE` agree on `tablet`, that type wins over generic `Mobile` hints, even if the exact model is unresolved (`formFactor.source: 'android-model-catalog'`). For other models, Devicor still uses tablet hints, UA syntax, and recognizable model names. [Desktop mode](https://developer.chrome.com/blog/desktop-mode/) can hide both Android and its model, in which case Devicor cannot recover them reliably.
+
+For computers, `hardware` contains `os`, `architecture`, `gpu`, `gpuApproximate`, `chip`, `logicalProcessors`, `memoryGiB`, `touch`, `battery`, `multipleDisplays`, `chassis`, and `chassisSource`. Unavailable observations are `null`; `battery: true` is a positive observation, not a battery percentage. `gpu` is the browser's renderer string, not a list of installed graphics cards. When `gpuApproximate` is `true`, the browser marked the renderer as approximate, so Devicor does not use it as an exact chip or laptop signal. CPU concurrency can be capped; RAM is a rounded browser bucket, not installed memory. `deviceType` remains `computer` or `tablet`; `hardware.chassis` refines it to `laptop`, `desktop`, `tablet`, or `portable` when supported. To turn off model estimates independently, pass `estimateIPad: false` or `estimateMac: false` to `createDetector()`.
+
+### Mac capability matching
+
+1. Prefer a reported Apple identifier. Otherwise use a named chip from [WebGL renderer info](https://developer.mozilla.org/en-US/docs/Web/API/WEBGL_debug_renderer_info) or a non-fallback [WebGPU adapter](https://developer.mozilla.org/en-US/docs/Web/API/GPUAdapter/info). [Firefox groups Apple GPUs](https://github.com/mozilla-firefox/firefox/blob/main/dom/canvas/SanitizeRenderer.cpp) under `Apple M1 … or similar`. This indicates Apple silicon, not an M1 chip.
+2. With the chip hidden, intersect catalog profiles compatible with **positive** observations. A [logical processor count](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/hardwareConcurrency) is a lower bound, not an exact core count. [Firefox 160's Metal backend](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/third_party/rust/wgpu-hal/src/metal/adapter.rs#L959-L974) exposes a 32K texture limit starting at Apple10 ([Apple GPU family table](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf)); a smaller limit does not identify an older chip. For 4K video, [Firefox's Media Capabilities implementation](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/dom/media/mediacapabilities/MediaCapabilities.cpp) can corroborate an AV1 hardware decoder with a positive power-efficiency report. Missing specs keep a model eligible; stale catalogs cannot rule models out with these capability constraints.
+3. Use a matching [logical display mode](https://doesitfit.lol/devices/macbook) as additional, low-confidence evidence. A display can mimic a built-in panel, so a mismatch does not rule out a laptop, and screen matching is skipped when multiple displays are reported. On Firefox, optionally move the window to the Mac's built-in display and run detection again. If the remaining matches share the same enclosure and generation, the entry configuration wins a chip-tier tie; this is not a named-chip observation. Never select a generation from dimensions alone.
+
+`hardware.macProfile` contains the inferred `generation` (or `null`), the `evidence` applied, the observed `webgpuTexture2D` and `av1PowerEfficient`, and `displayCanHelp` for the optional recheck. An inferred generation never fills `hardware.chip`. `identify()` accepts captured `webgpuTexture2D` and `av1PowerEfficient` in addition to the existing computer signals; it does not run probes.
+
+### In-app Windows model reports
+
+[node-device-detector](https://github.com/sanchezzzhak/node-device-detector) is a Matomo Device Detector port: it matches User-Agent and Client Hints against rule tables, and calls a generic macOS or Windows browser `desktop` even when the physical machine is a laptop. Devicor does not use that fallback as chassis evidence. It does read the `FBMD` field in a tagged Facebook Windows app User-Agent. Known [Lenovo 80VR](https://psref.lenovo.com/Detail/Lenovo_Legion_Y720_15?M=80VR001BUS), [80SM](https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/300-series/310-15isk/80sm), and [80E5](https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/lenovo-g-series-laptops/g50-80/80e5) machine types resolve locally; unrecognized codes stay `code`. A standard Firefox or Chrome User-Agent cannot supply this signal.
+
+## XR headsets and TV terminals
+
+- **Meta Quest and PICO:** A known headset model in the UA's system comment or a headset browser identifies `xr` before generic Linux or Android. A browser name alone does not identify a model. PICO can advertise `like Quest` and `OculusBrowser` for compatibility; PICO's own model and browser marker take precedence. [Meta documents](https://developers.meta.com/vr/documentation/web/browser-specs/) that the `Quest 3` token can also mean Quest 3S. Devicor returns `Meta Quest 3 series`, `match: 'code'`, and `model: null` for that shared token. An explicit, distinct model token can be reported. No WebXR session or permission is needed.
+- **HbbTV:** Devicor reads the optional manufacturer and model fields in the [HbbTV User-Agent format](https://developer.hbbtv.org/guide/testing-and-certification/hbbtv-application-testing-and-verification). Missing, malformed, or placeholder fields leave the model unset. `tv` includes set-top boxes and other HbbTV terminals; the UA doesn't necessarily identify the attached display. Servers can use `fromHeaders()` for devices unable to run modern JavaScript.
+
+[Matomo Device Detector's test cases](https://github.com/matomo-org/device-detector/tree/b8ce4c2b11befb9b99ddc47acb2ae6bf2701aebd/Tests/fixtures) helped identify these UA formats and Android type gaps. Devicor does not bundle Matomo's parser or data.
 
 ## How iPhone estimation works
 
@@ -68,25 +115,29 @@ const device = await detector.identify({
 console.log(device.label); // Pritom M10_A06_EEA
 ```
 
-`identify()` only uses the signals you supply. `androidDevice` is Android's `Build.DEVICE`, not the build number. The detector also accepts `appleIdentifier`, `modelName`, `userAgent`, `formFactors`, `mobile`, and `maxTouchPoints`.
+`identify()` only uses the signals you supply. `androidDevice` is Android's `Build.DEVICE`, not the build number. The detector also accepts `appleIdentifier`, `modelName`, `userAgent`, `formFactors`, `mobile`, and `maxTouchPoints`. For Mac and PC observations, pass `platformVersion`, `architecture`, `bitness`, `gpuRenderer`, `logicalProcessors`, `memoryGiB`, `hasBattery`, and `multipleDisplays`. iPad estimates also accept `p3: true` when supported. If an existing PC integration knows the model, pass `modelName` and optionally `brandHint` with the platform (for example, `platform: 'Windows'`).
 
-On a server, configure an absolute catalog URL and call `await detector.fromHeaders(request.headers)` with a Fetch API `Headers` object. Send `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Form-Factors` on HTTPS responses to request optional hints on subsequent requests. Clients can omit them. `fromHeaders()` also reads `X-Devicor-Apple-Identifier` and `X-Devicor-Model` for native-app integrations.
+On a server, configure an absolute catalog URL and call `await detector.fromHeaders(request.headers)` with a Fetch API `Headers` object. Request optional hints on HTTPS responses via `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Form-Factors, Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch, Sec-CH-UA-Bitness`. Clients can omit them. For existing integrations it also reads `X-Devicor-Apple-Identifier`, `X-Devicor-Model`, and `X-Devicor-Brand`. Treat both hints and integration headers as claims, not authentication.
 
 Results include `label`, `deviceType`, `family`, `brand`, `model`, `modelCode`, `match`, `source`, `catalogStatus`, and `catalogRevision`. For an estimate, `modelCode` remains `null` and `estimate` describes the choice. When migrating from v2, handle the new `estimated` match level or disable it with `estimateIPhone: false`.
 
 ## Catalog updates
 
-Every **Monday at 04:17 UTC**, [Update device catalog](https://github.com/Fir3st/devicor/actions/workflows/catalog.yml) reads [Google Play's device list](https://support.google.com/googleplay/answer/1727131), AppleDB, and iOS Resolution, validates the generated files, and runs the detector tests. New iPhone display profiles enter the catalog once both sources have them. **Review and merge the PR** to publish changes. No changes means no new PR. Use **Run workflow** for an on-demand refresh.
+Every **Monday at 04:17 UTC**, [Update device catalog](https://github.com/Fir3st/devicor/actions/workflows/catalog.yml) reads [Google Play's device list](https://support.google.com/googleplay/answer/1727131), AppleDB, and iOS Resolution, validates the generated files, and runs the detector tests. iPhone and iPad profiles join released devices with display data. Mac chip and model mappings refresh from AppleDB; known Mac CPU ceilings, GPU capabilities, and display modes are curated in `tools/computer_profiles.py`. **Review and merge the PR** to publish changes. No changes means no new PR. Use **Run workflow** for an on-demand refresh.
+
+Google Play doesn't publish a form-factor column. `tools/update_catalog.py` adds sparse `modelTypes` metadata from manufacturer-verified tablet lines: [Samsung Galaxy Tab](https://www.samsung.com/us/tablets/), [Huawei MediaPad](https://consumer.huawei.com/sg/tablets/mediapad-t5/specs/) and [MatePad](https://consumer.huawei.com/en/tablets/), [ASUS MeMO Pad](https://www.asus.com/supportonly/asus%20memo%20pad%207%20%28me375cl%29/helpdesk/), [Pixel C](https://blog.google/products-and-platforms/platforms/android/meet-pixel-c-our-take-on-tablet/) and [Pixel Tablet](https://blog.google/products-and-platforms/devices/pixel/google-pixel-tablet/), and [Walton WALPAD 8G](https://waltonbd.com/walton-walpad-tablet-8g). Older libraries can still read the original brand/model entries.
 
 For a fork, set **Settings → Pages → Source** to **GitHub Actions**, and enable **Allow GitHub Actions to create and approve pull requests** under **Settings → Actions → General**. The workflow only creates or updates a PR; it does not approve it. The deployment workflow targets `main`. If you host your own copy, deploy the updated `catalog/` directory to your site after merging.
 
-Each detection fetches at most one catalog file. The iPhone profile catalog is under 10 kB uncompressed. Extra probes run in parallel only when they can distinguish matching models, with a 180 ms wait limit for each asynchronous probe. The detector rechecks catalog data after 24 hours and falls back to the last valid copy if a refresh fails. `refreshAfterMs` sets the interval; `storage: null` keeps the cache in memory only. The probes run locally, send no analytics events, and do not assign visitor IDs.
+Each detection fetches at most one catalog file; Windows, Linux, ChromeOS, and HbbTV or headset UA detections need none. Each Apple model profile file is under 12 kB uncompressed. Optional asynchronous browser calls have a 180 ms wait limit per probe, separate from catalog fetching. Mac capability probes run in parallel with the catalog request. Devicor does not create a WebGPU device, run a benchmark, or request access to screen management. The detector rechecks catalog data after 24 hours and falls back to the last valid copy if a refresh fails. `refreshAfterMs` sets the interval; `storage: null` keeps the cache in memory only. The probes run locally, send no analytics events, and do not assign visitor IDs.
 
 ## Local development
 
 ```sh
 node --test                      # Node 22.13+
-python3 -m http.server 8000       # open http://localhost:8000/
+python3 tools/preview.py          # open http://127.0.0.1:48832/
 python3 tools/update_catalog.py   # regenerate the catalog (Python 3.8+)
 swiftc -typecheck ios/DevicorBridge.swift  # macOS with Xcode
 ```
+
+The preview serves current working-tree demo files without HTTP caching. When bumping `package.json` for a release, update the demo's module URLs in `index.html` to the same version so a cached detector cannot be mixed with a newer page.

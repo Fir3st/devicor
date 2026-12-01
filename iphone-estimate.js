@@ -1,3 +1,5 @@
+import { appleChip, boundedProbe, webGLRenderer } from './signals.js';
+
 const AVC = 'video/mp4; codecs="avc1.42E01E"';
 const VP9 = 'video/webm; codecs="vp09.00.10.08"';
 const AV1_MP4 = 'video/mp4; codecs="av01.0.04M.08"';
@@ -16,23 +18,14 @@ function safariMajor(ua) {
   return Number(/AppleWebKit\/[\d.]+ \(KHTML, like Gecko\) Version\/(\d+)(?:\.\d+)*(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(ua)?.[1]);
 }
 
-function iosMajor(ua) {
+function iosMajor(ua, family) {
   const safari = safariMajor(ua);
   if (safari >= 26) return safari; // WebKit freezes the CPU iPhone OS token at 18.x in Safari 26+.
-  const reported = /\bCPU iPhone OS (\d+)(?:[_.](\d+))?/i.exec(ua);
+  if (family === 'iPad' && /\bMacintosh\b/.test(ua) && safari >= 13) return safari;
+  const reported = (family === 'iPad' ? /\bCPU (?:iPad )?OS (\d+)(?:[_.](\d+))?/i
+    : /\bCPU iPhone OS (\d+)(?:[_.](\d+))?/i).exec(ua);
   if (!reported || (+reported[1] === 18 && +reported[2] >= 6 && safari !== 18)) return null;
   return +reported[1];
-}
-
-async function boundedProbe(run) {
-  let timeout;
-  try {
-    return await Promise.race([
-      run(),
-      new Promise(resolve => { timeout = setTimeout(resolve, PROBE_MS, null); }),
-    ]);
-  } catch { return null; }
-  finally { clearTimeout(timeout); }
 }
 
 function gpuBlockCompression() {
@@ -71,24 +64,6 @@ async function av1Support() {
     const av1 = conflict ? null : efficient ? true : av1Webm === '' ? false : null;
     return { ...playback, av1, av1Media, conflict };
   } catch { return null; }
-}
-
-function gpuChip() {
-  let gl;
-  try {
-    const canvas = globalThis.document?.createElement('canvas');
-    if (!canvas) return null;
-    canvas.width = canvas.height = 1;
-    gl = canvas.getContext('webgl', { antialias: false, failIfMajorPerformanceCaveat: true });
-    if (!gl) return null;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const renderer = gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-    // Generic “Apple GPU”, fingerprints and driver strings aren't chip identifiers.
-    return /\bApple (A\d{1,2}[XZ]?(?: Pro)?)\b/i.exec(renderer)?.[1] ?? null;
-  } catch { return null; }
-  finally {
-    try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* Context already lost. */ }
-  }
 }
 
 function frameCadence() {
@@ -139,7 +114,7 @@ function screenMatches(entries, [w, h, dpr]) {
   return matches;
 }
 
-export async function estimatePhone(doc, display, signals, probe, iphoneOrder) {
+export async function estimateAppleMobile(doc, display, signals, probe, order, family) {
   let matches = screenMatches(doc.entries, display);
   if (!matches.length) return null;
   const evidence = ['screen'];
@@ -153,19 +128,21 @@ export async function estimatePhone(doc, display, signals, probe, iphoneOrder) {
   }
 
   const ua = signals.userAgent;
-  const ios = iosMajor(ua);
+  const ios = iosMajor(ua, family);
   if (ios) narrow('ios', p => ios >= p.ios[0] && (!p.ios[1] || ios <= p.ios[1]), true);
   if (!matches.length) return null;
 
   let chip = typeof signals.chip === 'string' && signals.chip.trim();
-  if (!chip && probe && new Set(matches.map(m => m.profile.chip)).size > 1) chip = gpuChip();
+  if (!chip && new Set(matches.map(m => m.profile.chip)).size > 1) {
+    chip = appleChip(signals.gpuRenderer ?? (probe ? webGLRenderer() : null));
+  }
   if (chip) narrow('gpu', p => !p.chip || p.chip.toLowerCase() === chip.toLowerCase(), true);
   if (!matches.length) return null;
 
   const varies = trait => matches.some(m => m.profile[trait] === true) && matches.some(m => m.profile[trait] === false);
   // A frozen iPhone OS token still establishes a lower bound for probing in a WebView.
-  const modernWebKit = /\bAppleWebKit\/\d/i.test(ua) &&
-    (ios ?? Number(/\bCPU iPhone OS (\d+)/i.exec(ua)?.[1])) >= 17;
+  const modernWebKit = /\bAppleWebKit\/\d/i.test(ua) && (ios ??
+    Number(/\bCPU (?:iPhone |iPad )?OS (\d+)/i.exec(ua)?.[1])) >= 17;
   const bc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc
     : probe && modernWebKit && varies('bc') ? gpuBlockCompression() : null;
   const video = typeof signals.av1 === 'boolean' ? { av1: signals.av1 }
@@ -181,6 +158,10 @@ export async function estimatePhone(doc, display, signals, probe, iphoneOrder) {
   if (gpuBc !== null) narrow('gpu-bc', p => p.bc == null || p.bc === gpuBc);
   if (cadence?.fast) narrow('refresh-rate', p => p.fast !== false);
   if (av1 !== null) narrow('av1', p => p.av1 === null || p.av1 === av1);
+  const p3 = family === 'iPad' && (signals.p3 === true || (probe && signals.p3 == null &&
+    varies('p3') && globalThis.matchMedia?.('(color-gamut: p3)').matches));
+  // A negative may mean the browser or current output doesn't expose P3.
+  if (p3) narrow('display-p3', p => p.p3 !== false);
   if (conflict || codec?.conflict) {
     conflict = true;
     evidence.push('signal-conflict');
@@ -199,7 +180,7 @@ export async function estimatePhone(doc, display, signals, probe, iphoneOrder) {
   let best = matches[0];
   if (matches.length > 1) {
     const byName = new Map(matches.map(match => [match.name, match]));
-    const site = byName.get(iphoneOrder.find(name => byName.has(name)));
+    const site = byName.get(order.find(name => byName.has(name)));
     const usage = byName.get(doc.salesOrder.find(name => byName.has(name)));
     evidence.push(site ? 'site-prior' : usage ? 'usage-prior' : 'release-prior');
     best = site ?? usage ?? matches.sort((a, b) => b.profile.released.localeCompare(a.profile.released) ||
@@ -209,5 +190,6 @@ export async function estimatePhone(doc, display, signals, probe, iphoneOrder) {
   if (best.distance !== 0) evidence.push('nearby-size');
   const observed = { ios, chip: chip || null, gpuBc, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null };
+  if (family === 'iPad') observed.p3 = p3 ? true : null;
   return { model: best.name, confidence: certainWithinCatalog ? 'medium' : 'low', evidence, observed };
 }
