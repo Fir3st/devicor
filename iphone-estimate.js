@@ -41,14 +41,124 @@ function mobileGPU() {
   if (!gpu?.requestAdapter) return null;
   return boundedProbe(async () => {
     const adapter = await gpu.requestAdapter();
-    // Ask only for capabilities, not a GPUDevice. A redacted or fallback
-    // adapter can't reliably establish that the hardware lacks BC support.
+    // A redacted or fallback adapter can't reliably establish that the
+    // hardware lacks BC support. Only verified hardware can be timed.
     if (adapter?.info?.vendor !== 'apple' || adapter.info.isFallbackAdapter || adapter.isFallbackAdapter ||
         !adapter.features?.has('texture-compression-astc')) return null;
     const hardware = adapter.info.isFallbackAdapter === false || adapter.isFallbackAdapter === false;
     return { bc: adapter.features.has('texture-compression-bc'),
-      subgroups: hardware && adapter.features.has('subgroups') };
+      subgroups: hardware && adapter.features.has('subgroups'), hardwareAdapter: hardware ? adapter : null };
   });
+}
+
+const memoryProbeBytes = 32 * 1024 * 1024;
+const memoryProbeBudgetMs = 350;
+const memoryProbeBatchSize = 16;
+const a20ComparisonChips = new Set(['A18 Pro', 'A19', 'A19 Pro', 'A20 Pro']);
+let pendingMemoryProbe;
+
+async function measureMemoryBatches(adapter, keepDevice, active) {
+  const { GPUBufferUsage: usage, GPUMapMode: mode } = globalThis;
+  const device = await adapter.requestDevice();
+  if (!keepDevice(device)) return null;
+  const filters = ['validation', 'out-of-memory', 'internal'];
+  for (const filter of filters) device.pushErrorScope(filter);
+  const source = device.createBuffer({ size: memoryProbeBytes, usage: usage.STORAGE, mappedAtCreation: true });
+  const target = device.createBuffer({ size: memoryProbeBytes, usage: usage.STORAGE | usage.COPY_SRC });
+  const readback = device.createBuffer({ size: 4, usage: usage.COPY_DST | usage.MAP_READ });
+  const input = new Uint32Array(source.getMappedRange());
+  for (let i = 0; i < input.length; i++) input[i] = Math.imul(i + 1, 2654435761);
+  source.unmap();
+  if (!active()) return null;
+
+  const module = device.createShaderModule({ code: `
+    @group(0) @binding(0) var<storage, read> src: array<vec4u>;
+    @group(0) @binding(1) var<storage, read_write> dst: array<vec4u>;
+    @compute @workgroup_size(128) fn main(@builtin(global_invocation_id) id: vec3u) {
+      dst[id.x] = src[id.x] ^ vec4u(id.x);
+    }` });
+  const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+  if (!active()) return null;
+  const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: source } }, { binding: 1, resource: { buffer: target } },
+  ] });
+  const vectors = memoryProbeBytes / 16; // vec4<u32>, 16 bytes each.
+  function batch(count) {
+    const commands = device.createCommandEncoder();
+    for (let i = 0; i < count; i++) {
+      const pass = commands.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(vectors / 128);
+      pass.end();
+    }
+    return commands.finish();
+  }
+
+  const queue = device.queue;
+  queue.submit([batch(memoryProbeBatchSize)]); // Discard the first, cold batch.
+  await queue.onSubmittedWorkDone();
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    if (!active()) return null;
+    queue.submit([batch(3)]);
+    await queue.onSubmittedWorkDone();
+    if (!active()) return null;
+    const work = batch(memoryProbeBatchSize);
+    if (!active()) return null;
+    const start = performance.now();
+    queue.submit([work]);
+    await queue.onSubmittedWorkDone();
+    samples.push(performance.now() - start);
+  }
+  if (!active()) return null;
+
+  // Verify a full-sized write, rather than accepting a failed or empty pass.
+  const last = vectors - 1;
+  const read = device.createCommandEncoder();
+  read.copyBufferToBuffer(target, last * 16, readback, 0, 4);
+  queue.submit([read.finish()]);
+  await readback.mapAsync(mode.READ);
+  if (!active()) return null;
+  const value = new Uint32Array(readback.getMappedRange())[0];
+  readback.unmap();
+  const errors = await Promise.all(filters.map(() => device.popErrorScope()));
+  if (errors.some(Boolean) || value !== ((Math.imul(last * 4 + 1, 2654435761) ^ last) >>> 0) ||
+      !samples.every(ms => Number.isFinite(ms) && ms > 0) || !active()) return null;
+  return samples;
+}
+
+async function timeAppleMemory(adapter, doc) {
+  let device, timeout, stopped = false, stop;
+  const deadline = performance.now() + memoryProbeBudgetMs;
+  const active = () => !stopped && doc.visibilityState === 'visible' && performance.now() < deadline;
+  const keepDevice = candidate => {
+    if (!active()) { candidate.destroy(); return false; }
+    device = candidate;
+    return true;
+  };
+  const cancel = new Promise(resolve => {
+    stop = () => { stopped = true; resolve(null); };
+    timeout = setTimeout(stop, memoryProbeBudgetMs);
+    doc.addEventListener('visibilitychange', stop);
+  });
+  try { return await Promise.race([cancel, measureMemoryBatches(adapter, keepDevice, active)]); }
+  catch { return null; }
+  finally {
+    stopped = true;
+    clearTimeout(timeout);
+    doc.removeEventListener('visibilitychange', stop);
+    device?.destroy();
+  }
+}
+
+function gpuMemorySamples(adapter) {
+  const doc = globalThis.document;
+  if (!adapter?.requestDevice || !globalThis.GPUBufferUsage || !globalThis.GPUMapMode ||
+      doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
+  // Two callers must not benchmark the same memory bus at once.
+  pendingMemoryProbe ??= timeAppleMemory(adapter, doc).finally(() => { pendingMemoryProbe = null; });
+  return pendingMemoryProbe;
 }
 
 async function av1Support() {
@@ -190,7 +300,7 @@ function screenMatches(entries, [w, h, dpr], bucket, layoutWidth) {
         const group = screenBuckets.find(([upper]) => width <= upper) ?? screenBuckets.at(-1);
         if (group !== bucket) continue;
         const layoutMatch = width === layoutWidth;
-        best = { name, profile, distance: 0, layoutMatch };
+        best = { name, profile, mode, distance: 0, layoutMatch };
         if (layoutMatch) break;
         continue;
       }
@@ -254,7 +364,11 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   // WebKit exposes subgroups only on Metal 3; its absence can just mean an older browser.
   const probeSubgroups = signals.gpuSubgroups == null && matches.some(({ profile }) => profile.subgroups === false) &&
     matches.some(({ profile }) => profile.subgroups !== false);
-  const graphics = probe && modernWebKit && (probeBc || probeSubgroups) ? mobileGPU() : null;
+  const timingDisplay = bucket ? bucket[0] === 414 && (layoutWidth === 402 || layoutWidth === 440)
+    : layoutWidth === display[0] && ((display[0] === 402 && display[1] === 874) || (display[0] === 440 && display[1] === 956));
+  const canTimeMemory = probe && family === 'iPhone' && safari?.major === 27 && /\biPhone\b/.test(ua) &&
+    timingDisplay && display[2] === 3 && signals.layoutAtUnitScale === true && signals.multipleDisplays !== true && !chip;
+  const graphics = probe && modernWebKit && (probeBc || probeSubgroups || canTimeMemory) ? mobileGPU() : null;
   const video = typeof signals.av1 === 'boolean' ? { av1: signals.av1 }
     : probe && modernWebKit && varies('av1') ? av1Support() : null;
   // A fast cadence is evidence; 60 Hz or a slow/hidden tab says nothing about the panel.
@@ -295,16 +409,35 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     scroll = await scrollCadence();
     if (scroll?.fast) narrow('scroll-cadence', p => p.fast !== false);
   }
+  let gpuMemoryTiming;
+  const timingMatches = canTimeMemory && !conflict && adapter?.bc === true
+    ? bucket ? matches.filter(match => match.layoutMatch) : matches : [];
+  if (timingMatches.length > 2 && timingMatches.every(({ mode, distance, profile }) =>
+      mode === 'standard' && distance === 0 && a20ComparisonChips.has(profile.chip)) &&
+      timingMatches.filter(({ profile }) => profile.chip === 'A20 Pro').length === 1) {
+    const samples = await gpuMemorySamples(adapter.hardwareAdapter);
+    if (samples) {
+      const average = samples.reduce((sum, ms) => sum + ms, 0) / samples.length;
+      const min = Math.min(...samples), max = Math.max(...samples);
+      const round = ms => Math.round(ms * 10) / 10;
+      gpuMemoryTiming = { samplesMs: samples.map(round), averageMs: round(average) };
+      // Conservative positive-only cutoff for the 32 MiB workload, not a
+      // hardware spec. A slow run could be a throttled A20 Pro.
+      if (average <= 12.5 && min >= 8 && max <= 13 && max - min <= 2) {
+        narrow('gpu-memory-timing', p => p.chip === 'A20 Pro');
+      }
+    }
+  }
   const observed = { ...osObserved, ...(legacyGpu && { legacyGpu }),
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null,
-    ...(scroll && { scrollHz: scroll.rate }), ...geometry };
+    ...(scroll && { scrollHz: scroll.rate }), ...(gpuMemoryTiming && { gpuMemoryTiming }), ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
   if (bucket) {
     const diagnostics = { model: null, reason: 'screen-bucket', evidence, observed };
     // The width can distinguish catalog layout modes, but not supply a screen
     // height or resolve a bucket by itself. Require separate hardware evidence.
-    const corroborated = chip || evidence.some(key => ['gpu-bc', 'gpu-subgroups', 'refresh-rate'].includes(key));
+    const corroborated = chip || evidence.some(key => ['gpu-bc', 'gpu-subgroups', 'refresh-rate', 'gpu-memory-timing'].includes(key));
     if (!conflict && signals.layoutAtUnitScale === true && corroborated) {
       // On the Duo cover the browser keeps controls beside the page, so the
       // qualified viewport is narrower than the 466px screen. This is a

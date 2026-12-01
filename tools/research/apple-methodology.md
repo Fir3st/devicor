@@ -135,6 +135,36 @@ With preview.8, `node tools/research/iphone-audit.mjs iPhone` and `node tools/re
 - **iPhone 18 Pro Max vs. 17 Pro Max:** Matched `Version/27.0` Safari tokens and reported `440 × 956 @ 3`. Both returned `Apple GPU`, the same queried WebGL 2 limits, the same 21 WebGPU features, a 1 GiB buffer limit, a 32 KiB compute workgroup storage limit, and the same WebRTC H.265/AV1 types. Both reported power-efficient and smooth MP4 AV1 Main 10, level 5.2 at 4K120; the iPhone 16 Pro Max on Safari 18.5 also returned that result, so it is not sufficient to exclude the A18 Pro phone. The tested HEVC rows and negative Dolby Vision type results also matched on the 17/18 comparison. These are advertised capabilities, not playback benchmarks.
 - **Remaining 18 Pro collisions:** `402 × 874 @ 3` still fits iPhone 16 Pro, 17, 17 Pro and 18 Pro; `440 × 956 @ 3` still fits 16 Pro Max, 17 Pro Max and 18 Pro Max. All support ProMotion, so even positive fast scroll cannot help. Apple's smaller Dynamic Island is a physical design difference; the safe-area rectangle does not describe the cutout width. No model rule was added for either size.
 
+### Camera API check without permission
+
+[Apple's camera specs](https://www.apple.com/iphone-18-pro/specs/) list a variable aperture on both 18 Pro sizes. On physical iPhone 18 Pro and iPhone 17 Pro Max (both `Version/27.0`), and iPhone 18 Pro Max (`Version/27.2`), the camera permission state was `prompt`. Without calling `getUserMedia()`, all three returned one anonymous `videoinput` from `enumerateDevices()`: no label, device or group ID, and no keys in its capabilities. The supported constraint names and the four ImageCapture methods were identical. The presence of `zoom` and `torch` among supported constraints did not report lens count or optical zoom range.
+
+[WebKit masks camera enumeration when access is restricted](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/UserMediaPermissionRequestManagerProxy.cpp). Its [ImageCapture interface](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/mediastream/ImageCapture.idl) needs a video track, and its [photo capabilities](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/mediastream/PhotoCapabilities.idl) describe image dimensions, flash and red-eye settings, not aperture. No detector rule was added. Reading the EXIF model of an explicitly selected original photo could identify the device that took that photo, not necessarily the device running Safari; it would be a separate manual flow.
+
+### A20 Pro experiment: memory traffic and additional video formats
+
+[Apple reports 50% more unified memory bandwidth on A20 Pro](https://www.apple.com/newsroom/2026/09/apple-debuts-iphone-18-pro-and-iphone-18-pro-max/). Instead of querying the same WebGPU limits again, this experiment runs the same GPU kernel on each physical phone. It reads a `vec4<u32>` and writes it XORed with its vector index, using workgroups of 128 and two 48 MiB buffers. A batch warms up with three passes, then submits 16 passes and waits for queue completion. It alternates 4 and 48 MiB per buffer, with five batches of each size per run. A readback of the last vector verifies the large dispatch wrote the expected data. The timed interval includes the WebGPU submission and completion overhead; it is not raw memory bandwidth. The 4 MiB control was close to the browser clock's resolution and is not suitable as a divisor. An initial GPU timestamp experiment appeared to follow the preceding dispatch size on alternating runs, so those timestamp readings were not used.
+
+| Physical model | Safari token | 48 MiB batch median | Observed 48 MiB range | Runs |
+| --- | --- | ---: | ---: | ---: |
+| iPhone 18 Pro | 27.0 | 16 ms | 15–21 ms | 2 |
+| iPhone 18 Pro Max | 27.0 | 15 ms | 15–21 ms | 1 |
+| iPhone 17 Pro Max | 27.0 | 25 ms | 24–29 ms | 2 |
+| iPhone 17 Pro | 27.2 | 25 ms | 24–30 ms | 1 |
+| iPhone 17 | 27.2 | 30 ms | 30–35 ms | 1 |
+| iPhone 16 Pro | 27.0.1 | 32 ms | 32–33 ms | 1 |
+| iPhone 16 Pro Max | 26.6.1 | 33 ms | 32–33 ms | 1 |
+
+These were a single TestMu unit per model; repeat runs are samples from the same unit. The observed ranges do not overlap between A20 Pro and the controls in this trial. They do not establish a model threshold across units, battery modes, GPU contention or temperatures. The prototype allocates 96 MiB for the two main buffers alone, so it is a lab probe, not a page-load rule. A follow-up should compare a lighter memory workload to a measurable compute-bound control on the same phone, then test on additional units and Safari builds. An inconclusive or slow run must not count against A20 Pro.
+
+The same seven phones returned identical MP4 capability rows: AV1 Main 10 PQ/HLG at the tested 4K120 settings and the 12-bit 4:2:0 configuration were reported supported, smooth and power-efficient. The tested AV1 4:4:4 and 4:2:2 configurations were rejected. The tested `dav1` type returned `probably` but negative Media Capabilities; no actual playback was measured. None exposed `navigator.ml`. No browser runtime change or deployment was made for this experiment.
+
+### Reduced GPU timing probe
+
+Reduced the main buffers from 96 to 64 MiB total. The probe discards one cold 16-pass batch and then measures three 16-pass batches sequentially on one queue, warming each with three untimed passes. On a physical 18 Pro Max (Safari 27.2) the 32 MiB pilot recorded `16, 11, 11, 10, 10, 11` ms; the 17 Pro Max (Safari 27.0) recorded `20, 15, 15, 16, 15, 15` ms. The candidate rule requires an arithmetic mean at most 12.5 ms, every sample in 8–13 ms, and a spread of at most 2 ms. It is low-confidence, positive-only evidence and is restricted to the known comparison cohorts on Safari 27.
+
+Loaded the working-tree demo and module via Web Inspector on physical hardware. The 18 Pro (Safari 27.0, `402 × 874 @ 3`) showed `iPhone 18 Pro`, with `11 / 10 / 11 ms` and 202 ms total demo detection time in that run. The 18 Pro Max (Safari 27.2, `414 × 896 @ 3` bucket, qualified 440 px layout) showed `iPhone 18 Pro Max`, with `11 / 11 / 10 ms` and 359 ms total. The 17 Pro Max control (Safari 27.0, `440 × 956 @ 3`) stayed at `iPhone`, with `16 / 15 / 15 ms` and 170 ms total. The timings are examples, not latency guarantees or a measurement of every hardware state. No Pages build was changed for this test.
+
 ## First implementation pass
 
 - **Mobile OS evidence:** For already identified iPhone/iPad candidates with an older desktop-style Safari UA and no OS token, use the Safari major only. Do not equate its pre-26 minor with the mobile OS minor. The audit reports that UA separately from a mobile UA. For iOS 16.6 it now yields 4 correct iPhone model/display outputs in 46 scenarios, the same as the full mobile UA in that cohort. The [iPhone Duo restore inventory](https://api.ipsw.me/v4/device/iPhone19,4?type=ipsw) also confirms its 27.1 launch lower bound, now in the catalog.

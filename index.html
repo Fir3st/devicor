@@ -59,6 +59,7 @@
         <dt hidden>Displays</dt><dd id="displays" hidden></dd>
         <dt hidden>GPU</dt><dd id="gpu" hidden></dd>
         <dt hidden>GPU texture limit</dt><dd id="gpu-limit" hidden></dd>
+        <dt hidden>GPU memory timing</dt><dd id="gpu-timing" hidden></dd>
         <dt hidden>Color gamut</dt><dd id="gamut" hidden></dd>
         <dt hidden>AV1 video</dt><dd id="codec" hidden></dd>
         <dt hidden>Frame cadence</dt><dd id="cadence" hidden></dd>
@@ -88,11 +89,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.9",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.9",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.9",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.9",
-    "./signals.js": "./signals.js?v=3.4.0-preview.9"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.10",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.10",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.10",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.10",
+    "./signals.js": "./signals.js?v=3.4.0-preview.10"
   }
 }
 </script>
@@ -105,7 +106,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
   const ua = document.querySelector('#ua');
   const screenLine = document.querySelector('#screen');
   const source = document.querySelector('#source');
-  const diagnostics = Object.fromEntries(['viewport', 'type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gamut', 'codec', 'cadence', 'catalog']
+  const diagnostics = Object.fromEntries(['viewport', 'type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gpu-timing', 'gamut', 'codec', 'cadence', 'catalog']
     .map(id => [id, document.getElementById(id)]));
   const form = document.querySelector('#lookup-form');
   const input = document.querySelector('#identifier');
@@ -130,7 +131,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
     ios: 'OS compatibility', 'screen-bucket': 'Possible Safari screen-size bucket', 'layout-width': 'Layout width at 1×', av1: 'AV1 support',
     'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence',
-    'scroll-cadence': 'Fast native scroll updates' };
+    'scroll-cadence': 'Fast native scroll updates', 'gpu-memory-timing': 'Fast GPU memory timing' };
 
   function signal(name, value) {
     const row = diagnostics[name];
@@ -184,6 +185,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     signal('gpu', observed ? [`WebGPU BC: ${support(observed.gpuBc)}`,
       observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip, observed.legacyGpu].filter(Boolean).join(' · ') : computerGpu);
     signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);
+    const gpuTiming = observed?.gpuMemoryTiming;
+    signal('gpu-timing', gpuTiming ? `${gpuTiming.averageMs} ms average · ${gpuTiming.samplesMs.join(' / ')} ms` : null);
     signal('gamut', observed?.p3 ? 'Display P3' : null);
     signal('codec', observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +
       (observed.av1Media ? ` · Media Capabilities: ${observed.av1Media}` : '')

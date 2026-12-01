@@ -227,6 +227,141 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
   return hz => { interval = 1000 / hz; };
 }
 
+function gpuMemoryBrowser(t, samples, { fallback = false, waitForWarmup, ...browser } = {}) {
+  const passes = [], buffers = [];
+  let time = 0, devices = 0, destroyed = 0, queued = null, sample = 0;
+  const device = {
+    createBuffer(options) {
+      buffers.push(options.size);
+      const bytes = options.mappedAtCreation ? new ArrayBuffer(16) : new Uint32Array([0xfdc66d12]).buffer;
+      return { getMappedRange: () => bytes, mapAsync: async () => {}, unmap() {} };
+    },
+    createShaderModule: () => ({}),
+    createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    createCommandEncoder() {
+      let count = 0;
+      return { beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { count++; }, end() {} }),
+        copyBufferToBuffer() {}, finish: () => count };
+    },
+    queue: {
+      submit([count]) {
+        assert.equal(queued, null, 'only one batch may be in flight');
+        queued = count;
+        passes.push(count);
+      },
+      async onSubmittedWorkDone() {
+        if (passes.length === 1 && waitForWarmup) await waitForWarmup();
+        if (queued === 16 && passes.length > 1) time += samples[sample++];
+        queued = null;
+      },
+    },
+    pushErrorScope() {}, popErrorScope: async () => null,
+    destroy() { destroyed++; },
+  };
+  phoneBrowser(t, { userAgent: safari(18, 27), screen: { width: 402, height: 874, orientation: { type: 'portrait-primary' } },
+    layout: { width: 402, height: 700, meta: 'width=device-width, initial-scale=1' },
+    gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: fallback },
+      features: new Set(['texture-compression-astc', 'texture-compression-bc']),
+      requestDevice: async () => { devices++; return device; } }) }, ...browser });
+  document.addEventListener = () => {};
+  document.removeEventListener = () => {};
+  t.mock.method(performance, 'now', () => time);
+  for (const [name, value] of Object.entries({ GPUBufferUsage: { STORAGE: 128, COPY_SRC: 4, COPY_DST: 8, MAP_READ: 1 },
+    GPUMapMode: { READ: 1 } })) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { delete globalThis[name]; });
+  }
+  return { passes, buffers, devices: () => devices, destroyed: () => destroyed };
+}
+
+for (const [screenWidth, screenHeight, samples, label, mean] of [
+  [402, 874, [11, 12, 12], 'iPhone 18 Pro', 11.7],
+  [440, 956, [10, 11, 10], 'iPhone 18 Pro Max', 10.3],
+  [440, 956, [15, 16, 15], 'iPhone', 15.3],
+  [402, 874, [11, 12, 14], 'iPhone', 12.3],
+  [402, 874, [10, 10, 13], 'iPhone', 11],
+  [402, 874, [13, 13, 13], 'iPhone', 13],
+]) {
+  test(`Safari's ${screenWidth}px GPU memory samples ${samples} produce ${label}`, async t => {
+    const observed = gpuMemoryBrowser(t, samples, {
+      screen: { width: screenWidth, height: screenHeight, orientation: { type: 'portrait-primary' } },
+      layout: { width: screenWidth, height: 700, meta: 'width=device-width, initial-scale=1' },
+    });
+    const result = await createDetector({ ...await serve(t, staticPage), storage: null }).detect();
+    assert.equal(result.label, label);
+    assert.equal(result.modelCode, null);
+    const basis = result.estimate ?? result.modelDiagnostics;
+    assert.deepEqual(basis.observed.gpuMemoryTiming, { samplesMs: samples, averageMs: mean });
+    assert.equal(basis.evidence.includes('gpu-memory-timing'), label !== 'iPhone');
+    assert.equal(result.estimate?.confidence ?? null, label === 'iPhone' ? null : 'low');
+    assert.deepEqual(observed.passes, [16, 3, 16, 3, 16, 3, 16, 0]);
+    assert.deepEqual(observed.buffers, [33554432, 33554432, 4]);
+    assert.equal(observed.destroyed(), 1);
+  });
+}
+
+test('a fallback adapter never runs GPU memory timing', async t => {
+  const observed = gpuMemoryBrowser(t, [11, 11, 11], { fallback: true });
+  const result = await createDetector(await serve(t, staticPage)).detect();
+  assert.equal(result.label, 'iPhone');
+  assert.equal(observed.devices(), 0);
+});
+
+test('a rounded screen gets an 18 Pro Max estimate only with a qualified 440px layout', async t => {
+  const layout = { width: 440, height: 796, meta: 'width=device-width, initial-scale=1' };
+  const observed = gpuMemoryBrowser(t, [11, 11, 11], {
+    screen: { width: 414, height: 896, orientation: { type: 'portrait-primary' } }, layout, webm: 'probably',
+  });
+  const { detect } = createDetector(await serve(t, staticPage));
+  const result = await detect();
+  assert.equal(result.label, 'iPhone 18 Pro Max');
+  assert.deepEqual(result.estimate.observed.screen, [414, 896, 3]);
+  assert.deepEqual(result.estimate.observed.layoutViewport, [440, 796]);
+  assert.ok(result.estimate.evidence.includes('gpu-memory-timing'));
+  assert.ok(result.estimate.evidence.includes('layout-width'));
+  globalThis.visualViewport.scale = 1.1;
+  const unqualified = await detect();
+  assert.equal(unqualified.label, 'iPhone');
+  assert.equal(unqualified.modelDiagnostics.observed.gpuMemoryTiming, undefined);
+  assert.equal(observed.devices(), 1);
+});
+
+test('a GPU memory timeout destroys the device and stops work after a late queue completion', async t => {
+  let release, entered, expire;
+  const warmup = new Promise(resolve => { release = resolve; });
+  const began = new Promise(resolve => { entered = resolve; });
+  const observed = gpuMemoryBrowser(t, [11, 11, 11], { waitForWarmup: () => { entered(); return warmup; } });
+  const realTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => {
+    if (delay === 350) { expire = fn; return 0; }
+    return realTimeout(fn, delay, ...args);
+  });
+  const { detect } = createDetector(await serve(t, staticPage));
+  const checked = detect();
+  await Promise.race([began, checked]);
+  assert.equal(typeof expire, 'function');
+  expire();
+  const result = await checked;
+  assert.equal(result.label, 'iPhone');
+  assert.equal(result.modelDiagnostics.observed.gpuMemoryTiming, undefined);
+  assert.equal(observed.destroyed(), 1);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(observed.passes, [16]);
+});
+
+test('overlapping detections share one WebGPU device and one sampling run', async t => {
+  const observed = gpuMemoryBrowser(t, [11, 12, 12]);
+  const { detect } = createDetector(await serve(t, staticPage));
+  const [a, b] = await Promise.all([detect(), detect()]);
+  assert.equal(a.label, 'iPhone 18 Pro');
+  assert.equal(b.label, 'iPhone 18 Pro');
+  assert.deepEqual(observed.passes, [16, 3, 16, 3, 16, 3, 16, 0]);
+  assert.equal(observed.devices(), 1);
+  assert.equal(observed.destroyed(), 1);
+});
+
 const scrollTrace13Pro = [25, 34, 43, 51, 60, 65, 73, 86, 91, 99, 108, 117, 126, 134, 143, 152, 156, 165, 174, 182, 191, 199, 208, 217];
 const scrollTrace13 = [73, 89, 105, 130, 146, 162, 177, 194, 210, 225, 241, 257, 274, 289, 305, 330, 346, 362, 378];
 
