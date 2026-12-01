@@ -13,22 +13,20 @@ export function phoneDisplay({ width, height, dpr }) {
     ? [short, long, dpr] : null;
 }
 
-function safariMajor(ua) {
+function iosVersion(ua, family) {
   // Other iOS browsers can append Safari/... without being Mobile Safari.
-  return Number(/AppleWebKit\/[\d.]+ \(KHTML, like Gecko\) Version\/(\d+)(?:\.\d+)*(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(ua)?.[1]);
-}
-
-function iosMajor(ua, family) {
-  const safari = safariMajor(ua);
-  if (safari >= 26) return safari; // WebKit freezes the CPU iPhone OS token at 18.x in Safari 26+.
-  if (family === 'iPad' && /\bMacintosh\b/.test(ua) && safari >= 13) return safari;
+  const safari = /AppleWebKit\/[\d.]+ \(KHTML, like Gecko\) Version\/(\d{1,2})(?:\.(\d{1,2})(?:\.\d+)*)?(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(ua);
+  const safariMajor = Number(safari?.[1]);
   const reported = (family === 'iPad' ? /\bCPU (?:iPad )?OS (\d+)(?:[_.](\d+))?/i
     : /\bCPU iPhone OS (\d+)(?:[_.](\d+))?/i).exec(ua);
-  if (!reported || (+reported[1] === 18 && +reported[2] >= 6 && safari !== 18)) return null;
-  return +reported[1];
+  // The Mobile Safari version is useful when the OS token is frozen or absent in desktop mode.
+  const version = safariMajor >= 26 || (family === 'iPad' && /\bMacintosh\b/.test(ua) && safariMajor >= 13)
+    ? safari : reported;
+  if (!version || (version === reported && +version[1] === 18 && +version[2] >= 6 && safariMajor !== 18)) return null;
+  return { major: +version[1], minor: version[2] === undefined ? null : +version[2] };
 }
 
-function gpuBlockCompression() {
+function mobileGPU() {
   const gpu = globalThis.navigator?.gpu;
   if (!gpu?.requestAdapter) return null;
   return boundedProbe(async () => {
@@ -37,7 +35,9 @@ function gpuBlockCompression() {
     // adapter can't reliably establish that the hardware lacks BC support.
     if (adapter?.info?.vendor !== 'apple' || adapter.info.isFallbackAdapter || adapter.isFallbackAdapter ||
         !adapter.features?.has('texture-compression-astc')) return null;
-    return adapter.features.has('texture-compression-bc');
+    const hardware = adapter.info.isFallbackAdapter === false || adapter.isFallbackAdapter === false;
+    return { bc: adapter.features.has('texture-compression-bc'),
+      subgroups: hardware && adapter.features.has('subgroups') };
   });
 }
 
@@ -128,8 +128,10 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   }
 
   const ua = signals.userAgent;
-  const ios = iosMajor(ua, family);
-  if (ios) narrow('ios', p => ios >= p.ios[0] && (!p.ios[1] || ios <= p.ios[1]), true);
+  const version = iosVersion(ua, family);
+  const ios = version?.major ?? null;
+  if (ios) narrow('ios', p => ios >= p.ios[0] && (!p.ios[1] || ios <= p.ios[1]) &&
+    (ios > p.ios[0] || p.minIOSMinor == null || version.minor == null || version.minor >= p.minIOSMinor), true);
   if (!matches.length) return null;
 
   let chip = typeof signals.chip === 'string' && signals.chip.trim();
@@ -143,19 +145,25 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   // A frozen iPhone OS token still establishes a lower bound for probing in a WebView.
   const modernWebKit = /\bAppleWebKit\/\d/i.test(ua) && (ios ??
     Number(/\bCPU (?:iPhone |iPad )?OS (\d+)/i.exec(ua)?.[1])) >= 17;
-  const bc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc
-    : probe && modernWebKit && varies('bc') ? gpuBlockCompression() : null;
+  const probeBc = signals.gpuBc == null && new Set(matches.map(({ profile }) => profile.bc ?? null)).size > 1;
+  // WebKit exposes subgroups only on Metal 3; its absence can just mean an older browser.
+  const probeSubgroups = signals.gpuSubgroups == null && matches.some(({ profile }) => profile.subgroups === false) &&
+    matches.some(({ profile }) => profile.subgroups !== false);
+  const graphics = probe && modernWebKit && (probeBc || probeSubgroups) ? mobileGPU() : null;
   const video = typeof signals.av1 === 'boolean' ? { av1: signals.av1 }
     : probe && modernWebKit && varies('av1') ? av1Support() : null;
   // A fast cadence is evidence; 60 Hz or a slow/hidden tab says nothing about the panel.
   const frames = Number.isFinite(signals.refreshHz) && signals.refreshHz > 0
     ? { frameHz: signals.refreshHz, fast: isFast(signals.refreshHz) }
     : probe && varies('fast') ? frameCadence() : null;
-  const [gpuBc, codec, cadence] = await Promise.all([bc, video, frames]);
+  const [adapter, codec, cadence] = await Promise.all([graphics, video, frames]);
+  const gpuBc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc : probeBc ? adapter?.bc ?? null : null;
+  const gpuSubgroups = signals.gpuSubgroups === true || (probeSubgroups && adapter?.subgroups === true);
   const av1 = codec?.av1 ?? null;
   // Prefer Metal's capability and positive frame evidence over browser playback
   // policy. Contradictory weaker observations reduce confidence, not the match set.
   if (gpuBc !== null) narrow('gpu-bc', p => p.bc == null || p.bc === gpuBc);
+  if (gpuSubgroups) narrow('gpu-subgroups', p => p.subgroups !== false);
   if (cadence?.fast) narrow('refresh-rate', p => p.fast !== false);
   if (av1 !== null) narrow('av1', p => p.av1 === null || p.av1 === av1);
   const p3 = family === 'iPad' && (signals.p3 === true || (probe && signals.p3 == null &&
@@ -188,7 +196,9 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   }
   if (best.mode !== 'standard') evidence.push('display-zoom');
   if (best.distance !== 0) evidence.push('nearby-size');
-  const observed = { ios, chip: chip || null, gpuBc, av1, av1Mp4: codec?.av1Mp4 ?? null,
+  const versionLabel = version?.minor == null ? ios?.toString() ?? null : `${ios}.${version.minor}`;
+  const observed = { ios, iosVersion: versionLabel,
+    chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
   return { model: best.name, confidence: certainWithinCatalog ? 'medium' : 'low', evidence, observed };

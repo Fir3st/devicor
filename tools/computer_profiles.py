@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 
-from iphone_profiles import AV1_CHIPS, BC_TEXTURE_CHIPS, IOS_RELEASES, PRE_AV1_BC_CHIP, DisplayTable
+from iphone_profiles import AV1_CHIPS, BC_TEXTURE_CHIPS, IOS_RELEASES, PRE_AV1_BC_CHIP, DisplayTable, metal3_subgroups
 
 
 # Wi-Fi and cellular variants combined, from TelemetryDeck's 2026-10-26 iPad survey CSV.
@@ -21,6 +21,10 @@ IPAD_LAST_OS = {
     26: ['iPad (8th generation)', 'iPad Air (3rd generation)', 'iPad mini (5th generation)',
          'iPad Pro 11-inch (1st generation)', 'iPad Pro 12.9-inch (3rd generation)'],
 }
+# First installable firmware, rounded down to minor. Checked in IPSW's listings
+# for iPad15,7 (A16), iPad15,3/15,5 (M3), and iPad16,8/16,10 (M4 Air).
+IPAD_MIN_IOS_MINOR = {'iPad (A16)': 3, **{f'iPad Air {size}-inch ({chip})': 3
+                                        for size in (11, 13) for chip in ('M3', 'M4')}}
 
 # Upper bounds, not common configurations. Apple identify-your-Mac guides link the
 # product specs; see also Mac mini 128108, MacBook Pro 148300–148302 and Mac Studio specs.
@@ -99,7 +103,9 @@ def ipad_page(devices, html):
         last = next((n for n, names in IPAD_LAST_OS.items() if name in names), None)
         old = bool(chip and (PRE_AV1_BC_CHIP.fullmatch(chip) or chip in ('A12Z', 'M1', 'M2')))
         av1 = True if chip in AV1_CHIPS | {'M3', 'M4', 'M5'} else False if old else None
-        bc = True if chip in BC_TEXTURE_CHIPS | {'M3', 'M4', 'M5'} else False if old else None
+        # Apple documents BC exceptions for individual Apple7/8 GPUs on iPadOS.
+        bc = (True if chip in BC_TEXTURE_CHIPS | {'M3', 'M4', 'M5'} else
+              False if old and chip not in {'A14', 'A15', 'A16', 'M1', 'M2'} else None)
         fast = (name.startswith('iPad Pro') and first >= '2017-06-13') if first <= '2026-11-30' else None
         # Apple iPad Compare: base 10th-gen/A16 vs Air and Pro on shared standard/scaled modes.
         p3 = None
@@ -109,7 +115,9 @@ def ipad_page(devices, html):
               (name.startswith('iPad Pro') and chip in ('A12X', 'A12Z', 'M1', 'M2', 'M4', 'M5'))):
             p3 = True
         profiles[name] = dict(displays=sorted(modes), released=first, ios=[minimum, last], chip=chip,
-                              av1=av1, bc=bc, fast=fast, p3=p3)
+                              av1=av1, bc=bc, fast=fast, p3=p3, subgroups=metal3_subgroups(chip))
+        if name in IPAD_MIN_IOS_MINOR:
+            profiles[name]['minIOSMinor'] = IPAD_MIN_IOS_MINOR[name]
 
     known = {'iPad (A16)': (820, 1180), 'iPad Air 11-inch (M3)': (820, 1180),
              'iPad Pro 11-inch (M4)': (834, 1210), 'iPad mini (A17 Pro)': (744, 1133)}

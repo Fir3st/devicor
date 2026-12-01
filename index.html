@@ -87,11 +87,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.2.2",
-    "./catalog-store.js": "./catalog-store.js?v=3.2.2",
-    "./desktop.js": "./desktop.js?v=3.2.2",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.2.2",
-    "./signals.js": "./signals.js?v=3.2.2"
+    "./devicor.js": "./devicor.js?v=3.3.0",
+    "./catalog-store.js": "./catalog-store.js?v=3.3.0",
+    "./desktop.js": "./desktop.js?v=3.3.0",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.3.0",
+    "./signals.js": "./signals.js?v=3.3.0"
   }
 }
 </script>
@@ -127,7 +127,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
   const modelEvidence = { gpu: 'Named chip', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
-    'standard-configuration': 'Standard configuration tie-break' };
+    'standard-configuration': 'Standard configuration tie-break', ios: 'OS compatibility',
+    'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups' };
 
   function signal(name, value) {
     const row = diagnostics[name];
@@ -145,14 +146,19 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     const typeTitle = typeTitles[factor.type] ?? (factor.type[0].toUpperCase() + factor.type.slice(1));
     formFactor.textContent = prior ? `${typeTitle} · fallback estimate`
       : factor.confidence === 'low' || factor.confidence === 'medium' ? `${typeTitle} · ${factor.confidence}-confidence estimate` : typeTitle;
+    const seriesConfidence = used.includes('screen') ? ' · low confidence' : '';
     meta.textContent = device.estimate ? `Model estimated · ${device.estimate.confidence} confidence`
-      : device.model ? 'Model reported' : mac?.generation ? `${mac.generation} series estimate · ${basis}` : '';
+      : device.model ? 'Model reported' : mac?.generation ? `${mac.generation} series estimate${seriesConfidence} · ${basis}` : '';
+    const macGenerationUnresolved = !device.model && !mac?.generation && used.includes('webgpu-texture');
     let guidance = '';
     if (used.includes('standard-configuration')) {
       guidance = 'Hardware and display fit this MacBook size and series. The chip variant shown is the standard configuration, not a browser report.';
-    } else if (mac?.displayCanHelp) {
-      guidance = (prior && mac.generation ? 'These hardware signals do not distinguish a notebook from a desktop. ' : '') +
-        'If your Mac has a built-in display, move this window there and select Run again to check that display.';
+    } else if (macGenerationUnresolved || mac?.displayCanHelp) {
+      guidance = [
+        macGenerationUnresolved ? 'The GPU limit narrows the match, but the chip generation is still unknown.'
+          : prior ? 'These hardware signals do not distinguish a notebook from a desktop.' : '',
+        mac?.displayCanHelp ? 'If your Mac has a built-in display, move this window there and select Run again.' : '',
+      ].filter(Boolean).join(' ');
     } else if (!device.model && (device.modelCode || device.family === 'iPhone' || device.deviceType === 'tablet' || hardware)) {
       guidance = device.modelCode ? 'The browser reported a code, but it did not identify a unique model.'
         : 'The browser did not provide enough information to identify a specific model.';
@@ -162,16 +168,17 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     source.textContent = basis || device.source || '—';
     const observed = ['iphone-profile', 'ipad-profile'].includes(device.source) ? device.estimate?.observed : null;
     signal('type-basis', typeEvidence[factor.source] ?? factor.source ?? 'No distinguishing signal');
-    signal('os', hardware?.os);
+    signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · browser version signal` : hardware?.os);
     signal('arch', hardware?.architecture);
-    signal('compute', [hardware?.logicalProcessors && `${hardware.logicalProcessors} logical processors reported`,
+    signal('compute', [hardware?.logicalProcessors && `${hardware.logicalProcessors} logical processors reported (may be capped)`,
       hardware?.memoryGiB && `RAM bucket: ${hardware.memoryGiB} GiB`].filter(Boolean).join(' · ') || null);
     signal('chassis', hardware?.chassis ? `${hardware.chassis} · ${chassisEvidence[hardware.chassisSource]}` : null);
     signal('touch', hardware?.touch != null ? support(hardware.touch) : null);
     signal('displays', hardware?.multipleDisplays ? 'Multiple displays reported' : null);
     const computerGpu = hardware?.gpuApproximate ? `Approximate renderer · ${hardware.gpu}`
       : hardware?.gpu ?? (hardware?.chip ? `Apple ${hardware.chip}` : null);
-    signal('gpu', observed ? `WebGPU BC: ${support(observed.gpuBc)}${observed.chip ? ` · ${observed.chip}` : ''}` : computerGpu);
+    signal('gpu', observed ? [`WebGPU BC: ${support(observed.gpuBc)}`,
+      observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip].filter(Boolean).join(' · ') : computerGpu);
     signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);
     signal('gamut', observed?.p3 ? 'Display P3' : null);
     signal('codec', observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +

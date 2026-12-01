@@ -19,6 +19,9 @@ LAST_IOS = {
     15: ['iPhone 6s', 'iPhone 6s Plus', 'iPhone SE (1st generation)', 'iPhone 7', 'iPhone 7 Plus'],
     16: ['iPhone 8', 'iPhone 8 Plus', 'iPhone X'], 18: ['iPhone XS', 'iPhone XS Max', 'iPhone XR'],
 }
+# Launch firmware (IPSW), rounded down to the minor version Safari can report.
+# https://api.ipsw.me/v4/device/iPhone17,5?type=ipsw (see also iPhone18,5 and iPhone14,6).
+IPHONE_MIN_IOS_MINOR = {'iPhone SE (3rd generation)': 4, 'iPhone 16e': 3, 'iPhone 17e': 3}
 # Use only published hardware characteristics; do not infer future models from their names.
 FAST_DISPLAY = {'iPhone 17', 'iPhone Air', 'iPhone Duo'} | {
     f'iPhone {n} Pro{size}' for n in range(13, 19) for size in ('', ' Max')
@@ -27,10 +30,21 @@ AV1_CHIPS = {'A17 Pro', 'A18', 'A18 Pro', 'A19', 'A19 Pro', 'A20 Pro'}
 # Metal Feature Set Tables: BC textures on iOS require Apple9 or later.
 BC_TEXTURE_CHIPS = {'A17 Pro', 'A18', 'A18 Pro', 'A19', 'A19 Pro'}
 PRE_AV1_BC_CHIP = re.compile(r'A(?:[4-9]|1[0-6])X?|Samsung S5L\d+')
+# WebKit gates WebGPU subgroups on Metal 3; Apple's Metal Feature Set Tables
+# identify these chips. Unlisted silicon stays eligible.
+METAL3_CHIPS = {'A14', 'A15', 'A16', 'A17 Pro', 'A18', 'A18 Pro', 'A19', 'A19 Pro',
+                'M1', 'M2', 'M3', 'M4', 'M5'}
+PRE_METAL3_CHIP = re.compile(r'A(?:[4-9]|1[0-3])[XZ]?|Samsung S5L\d+')
 # Ordinal proxy from the 2026-10-26 week of TelemetryDeck's public iPhone survey CSV.
 # Models outside its top ten aren't assigned a market share.
 MODEL_ORDER = ['iPhone 13', 'iPhone 17 Pro', 'iPhone 17', 'iPhone 17 Pro Max', 'iPhone 15',
-               'iPhone 16 Pro', 'iPhone 16', 'iPhone 16 Pro Max', 'iPhone 14', 'iPhone 15 Pro']
+                'iPhone 16 Pro', 'iPhone 16', 'iPhone 16 Pro Max', 'iPhone 14', 'iPhone 15 Pro']
+
+
+def metal3_subgroups(chip):
+    if chip in METAL3_CHIPS:
+        return True
+    return False if chip and PRE_METAL3_CHIP.fullmatch(chip) else None
 
 
 def product_name(name):
@@ -109,7 +123,9 @@ def iphone_page(devices, html):
         last = next((n for n, names in LAST_IOS.items() if name in names), None)
         fast = name in FAST_DISPLAY if first <= '2026-11-30' else None  # Specs reviewed through this date.
         profiles[name] = dict(displays=sorted(modes), released=first, ios=[minimum, last], chip=chip,
-                              av1=av1, bc=bc, fast=fast)
+                              av1=av1, bc=bc, fast=fast, subgroups=metal3_subgroups(chip))
+        if name in IPHONE_MIN_IOS_MINOR:
+            profiles[name]['minIOSMinor'] = IPHONE_MIN_IOS_MINOR[name]
 
     if (len(profiles) < 50 or any((393, 852, 3, 'standard') not in profiles.get(name, {}).get('displays', [])
             for name in ('iPhone 14 Pro', 'iPhone 15', 'iPhone 15 Pro', 'iPhone 16'))):

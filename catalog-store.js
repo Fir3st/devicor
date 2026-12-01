@@ -1,6 +1,6 @@
 const DAY = 86_400_000;
 const MAX_BYTES = 512 * 1024;
-const PROFILE_VERSIONS = { iphone: 2, mac: 2, android: 2 };
+const PROFILE_VERSIONS = { iphone: 3, ipad: 2, mac: 2, android: 2 };
 
 export function androidPart(key) {
   let h = 2166136261;
@@ -27,7 +27,8 @@ function validPage(doc, part) {
         Array.isArray(p.ios) && p.ios.length === 2 && Number.isInteger(p.ios[0]) && p.ios[0] > 0 &&
         (p.ios[1] === null || (Number.isInteger(p.ios[1]) && p.ios[1] >= p.ios[0])) &&
         (p.chip === null || typeof p.chip === 'string') &&
-        [p.av1, p.fast, p.bc ?? null, p.p3 ?? null].every(v => v === null || typeof v === 'boolean'));
+        (p.minIOSMinor == null || (Number.isInteger(p.minIOSMinor) && p.minIOSMinor > 0 && p.minIOSMinor <= 99)) &&
+        [p.av1, p.fast, p.bc ?? null, p.p3 ?? null, p.subgroups ?? null].every(v => v === null || typeof v === 'boolean'));
   }
   if (part === 'mac') {
     const optionalInt = (n, max) => n == null || (Number.isSafeInteger(n) && n > 0 && n <= max);

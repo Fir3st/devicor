@@ -46,6 +46,34 @@ test('iOS compatibility selects an older model and accounts for the frozen UA on
   assert.equal(modern.label, 'iPhone 17');
 });
 
+test('AV1 at 390×844 distinguishes the 16e before the 17e launch firmware', async t => {
+  const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 17e'] });
+  const input = { ...phone, width: 390, height: 844, av1: true };
+  const before = await identify({ ...input, userAgent: phone.userAgent.replace('Version/26.0', 'Version/26.2') });
+  assert.equal(before.model, 'iPhone 16e');
+  assert.equal(before.estimate.confidence, 'medium');
+  assert.equal(before.estimate.observed.iosVersion, '26.2');
+  assert.ok(before.estimate.evidence.includes('ios'));
+
+  const eligible = await identify({ ...input, userAgent: phone.userAgent.replace('Version/26.0', 'Version/26.3') });
+  assert.equal(eligible.model, 'iPhone 17e');
+  assert.equal(eligible.estimate.confidence, 'low');
+  const frozen = await identify({ ...input, userAgent: phone.userAgent.replace('Version/26.0 ', 'CriOS/148.0 ') });
+  assert.equal(frozen.model, 'iPhone 17e');
+  assert.equal(frozen.estimate.observed.iosVersion, null);
+});
+
+test('the 16e is incompatible with a pre-launch, unfrozen iOS 18 token', async t => {
+  const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 14'] });
+  const input = { ...phone, width: 390, height: 844, userAgent: safari(18).replace('18_7', '18_2') };
+  const before = await identify({ ...input, av1: true });
+  assert.equal(before.model, 'iPhone 14');
+  assert.equal(before.estimate.observed.iosVersion, '18.2');
+  assert.ok(before.estimate.evidence.includes('signal-conflict'));
+  const eligible = await identify({ ...input, userAgent: input.userAgent.replace('18_2', '18_3'), av1: true });
+  assert.equal(eligible.model, 'iPhone 16e');
+});
+
 for (const [av1, hz, model, confidence] of [
   [false, 60, 'iPhone 15', 'low'],
   [false, 120, 'iPhone 14 Pro', 'medium'],
@@ -91,7 +119,8 @@ test('mismatched displays and first-visit catalog failures do not fabricate a mo
   assert.equal(offline.model, null);
 });
 
-function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, mediaCapabilities, gpu } = {}) {
+function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, mediaCapabilities, gpu,
+  screen = { width: 393, height: 852 }, dpr = 3 } = {}) {
   t.mock.getter(globalThis, 'navigator', () => ({ userAgent, mediaCapabilities, gpu }));
   let time = 0;
   let interval = 1000 / 60;
@@ -104,7 +133,7 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
         return '';
       },
     } : { getContext: () => null } },
-    screen: { width: 393, height: 852 }, devicePixelRatio: 3,
+    screen, devicePixelRatio: dpr,
     requestAnimationFrame: callback => { queueMicrotask(() => callback(time += interval)); return 1; },
     cancelAnimationFrame: () => {},
   })) {
@@ -114,6 +143,32 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
   }
   return hz => { interval = 1000 / hz; };
 }
+
+test('positive WebGPU subgroups separate the two modern iPhone SE models', async t => {
+  let features = new Set(['texture-compression-astc', 'subgroups']);
+  let fallback = false, requests = 0;
+  phoneBrowser(t, { userAgent: safari(18, 27), screen: { width: 375, height: 667 }, dpr: 2, gpu: { requestAdapter: async () => {
+    requests++;
+    return { info: { vendor: 'apple', isFallbackAdapter: fallback }, features };
+  } } });
+  const api = await serve(t, staticPage);
+  const { detect } = createDetector({ ...api, storage: null, iphoneOrder: ['iPhone SE (2nd generation)'] });
+  const supported = await detect();
+  assert.equal(supported.model, 'iPhone SE (3rd generation)');
+  assert.equal(supported.estimate.confidence, 'medium');
+  assert.ok(supported.estimate.evidence.includes('gpu-subgroups'));
+  assert.equal(supported.estimate.observed.gpuSubgroups, true);
+  assert.equal(requests, 1);
+
+  fallback = true;
+  assert.equal((await detect()).model, 'iPhone SE (2nd generation)');
+  fallback = false;
+  features = new Set(['texture-compression-astc', 'primitive-index']); // Early WebKit exposed this unconditionally.
+  const absent = await detect();
+  assert.equal(absent.model, 'iPhone SE (2nd generation)');
+  assert.equal(absent.estimate.confidence, 'low');
+  assert.equal(absent.estimate.observed.gpuSubgroups, null);
+});
 
 test('detect reads Safari screen, AV1, and frame cadence without an installed bridge', async t => {
   const api = await serve(t, staticPage);
@@ -271,6 +326,24 @@ test('iPad mini with a shared display uses BC before the popularity or release p
   assert.ok(result.estimate.evidence.includes('gpu-bc'));
 });
 
+test('positive BC on iPadOS does not exclude Apple7/8 chips with unspecified support', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...ipad, chip: 'M1', gpuBc: true });
+  assert.equal(result.model, 'iPad Air (5th generation)');
+  assert.equal(result.estimate.confidence, 'medium');
+  assert.ok(!result.estimate.evidence.includes('signal-conflict'));
+});
+
+test('iPadOS minor compatibility separates the 11-inch M3 and M4 Air before the M4 launch', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { ...ipad, av1: true };
+  const before = await identify({ ...input, userAgent: ipad.userAgent.replace(/Version\/[\d.]+/, 'Version/26.2') });
+  assert.equal(before.model, 'iPad Air 11-inch (M3)');
+  assert.equal(before.estimate.confidence, 'medium');
+  const eligible = await identify({ ...input, userAgent: ipad.userAgent.replace(/Version\/[\d.]+/, 'Version/26.3') });
+  assert.equal(eligible.estimate.confidence, 'low');
+});
+
 test('iPadOS compatibility rules out unreleased and unsupported iPad generations', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const size = { width: 810, height: 1080, dpr: 2 };
@@ -366,6 +439,30 @@ test('real Firefox observations on the ultrawide narrow to the M5 series, not a 
   assert.equal(result.hardware.chassis, null);
   assert.equal(result.model, null);
   assert.equal(result.formFactor.source, 'mac-laptop-prior');
+});
+
+test('four reported processors leave the Firefox Mac ambiguous until a distinctive display mode is observed', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { ...m5Firefox, logicalProcessors: 4 };
+  const external = await identify(input);
+  assert.equal(external.label, 'Mac (Apple silicon)');
+  assert.equal(external.hardware.logicalProcessors, 4);
+  assert.equal(external.hardware.macProfile.generation, null);
+  assert.deepEqual(external.hardware.macProfile.evidence, ['webgpu-texture']);
+  assert.equal(external.hardware.macProfile.displayCanHelp, true);
+  assert.equal(external.hardware.chassis, null);
+  assert.equal(external.formFactor.source, 'mac-laptop-prior');
+
+  const panel = await identify({ ...input, width: 1800, height: 1169, dpr: 2 });
+  assert.equal(panel.label, 'MacBook Pro (M5 series)');
+  assert.equal(panel.match, 'family');
+  assert.equal(panel.model, null);
+  assert.equal(panel.hardware.chip, null);
+  assert.deepEqual(panel.formFactor, { type: 'laptop', source: 'mac-screen', confidence: 'low' });
+
+  const sharedMode = await identify({ ...input, width: 1512, height: 982, dpr: 2 });
+  assert.equal(sharedMode.label, 'MacBook Pro (Apple silicon)');
+  assert.equal(sharedMode.hardware.macProfile.generation, null);
 });
 
 test('rechecking on the 14-inch panel adds model and notebook evidence without claiming the chip was read', async t => {

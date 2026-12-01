@@ -26,10 +26,13 @@ Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, `desk
 | Safari, 393 × 852 CSS px at DPR 3, no AV1, no measured fast refresh | `iPhone 15` | `estimated` |
 | Same display and no AV1, measured 120 Hz | `iPhone 14 Pro` | `estimated` |
 | Same display, WebGPU reports BC texture support, no measured fast refresh | `iPhone 16` | `estimated` |
+| Safari 26.2, 390 × 844 CSS px at DPR 3, corroborated AV1 | `iPhone 16e` (the 17e requires 26.3.x or later) | `estimated` |
+| Safari 27, 375 × 667 CSS px at DPR 2, Apple adapter reports WebGPU subgroups | `iPhone SE (3rd generation)` | `estimated` |
 | iPad Safari desktop UA, touch, 820 × 1180 at DPR 2, reported M3 chip | `iPad Air 11-inch (M3)` | `estimated` |
 | Mac, M4 renderer, 1470 × 956 at DPR 2 | `MacBook Air (13-inch, M4, 2025)` | `estimated` |
-| macOS Firefox, masked GPU, 32K WebGPU texture limit, 18 reported processors, external monitor | `Mac (M5 series)` | `family` |
-| Same signals and a matching 14-inch MacBook Pro display mode | `MacBook Pro (14-inch, M5 Pro)` | `estimated` |
+| macOS Firefox, masked GPU, 32K WebGPU texture limit, 4 reported processors, ultrawide monitor | `Mac (Apple silicon)` | `family` |
+| Same signals with a distinctive 1800 × 1169 display mode at DPR 2 | `MacBook Pro (M5 series)` | `family` |
+| Same distinctive display mode with 18 reported processors | `MacBook Pro (14-inch, M5 Pro)` | `estimated` |
 | Windows 11 Client Hints and an explicitly named laptop GPU | `Windows 11 laptop` | `family` |
 | Facebook's Windows app reports `FBMD/80VR` | `Lenovo Legion Y720-15IKB` | `reported` |
 | Android tablet with model `SM-X710` | `Samsung Galaxy Tab S9` | `reported` |
@@ -42,6 +45,16 @@ Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, `desk
 | HbbTV terminal reports `LGE; 55UJ6307-ZA` | `LG 55UJ6307-ZA` (`tv`) | `reported` |
 
 Use `label` for display. For **model-level analytics**, keep `estimated` and `reported` separate. `reported` means a supplied identifier resolves in a catalog or the source explicitly names the model, not that the physical device was authenticated. Other match levels are `code`, `family`, `type`, and `unknown`. A `family` result can include hardware or a product line without claiming a specific model.
+
+## Detection architecture
+
+| Stage | Implementation |
+| --- | --- |
+| Collect and normalize | `signals.js` reads User-Agent, Client Hints and basic display and navigator signals, or parses HTTP headers. `identify()` accepts captured signals and does not run browser probes. |
+| Resolve | `devicor.js` prefers reported IDs. `iphone-estimate.js` and `desktop.js` run platform-specific WebGL, WebGPU and capability checks when needed. `catalog-store.js` validates and caches the relevant catalog page. |
+| Report | The result separates the model or family, physical form factor, and available evidence. The demo displays the raw observations under **Signals**. |
+
+Devicor uses the current display's size and pixel ratio. A positive [`screen.isExtended`](https://developer.mozilla.org/en-US/docs/Web/API/Screen/isExtended) observation disables Mac panel matching. `false` or a missing value does not prove that the screen is built in. [`getScreenDetails()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/getScreenDetails) can request permission and is not called.
 
 ## Device type without a model
 
@@ -68,6 +81,12 @@ For computers, `hardware` contains `os`, `architecture`, `gpu`, `gpuApproximate`
 
 `hardware.macProfile` contains the inferred `generation` (or `null`), the `evidence` applied, the observed `webgpuTexture2D` and `av1PowerEfficient`, and `displayCanHelp` for the optional recheck. An inferred generation never fills `hardware.chip`. `identify()` accepts captured `webgpuTexture2D` and `av1PowerEfficient` in addition to the existing computer signals; it does not run probes.
 
+#### Why Firefox can differ between a local preview and a public page
+
+Compare `navigator.hardwareConcurrency` in the Web Console of both tabs, in the same Firefox window, without changing protection settings. Devicor reads that value directly. In the captured Firefox 160 case, 4 reported processors left both M5 and M6 compatible on the external display; 18 ruled out the known M6 profiles. The code and catalog were identical.
+
+Mozilla's [privacy settings matrix](https://firefox-source-docs.mozilla.org/toolkit/components/antitracking/anti-tracking/etp-matrix/) explains when Fingerprinting Protection applies (including Strict mode and private windows). [Firefox 160's implementation](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/dom/workers/RuntimeService.cpp#L2102-L2149) returns 8 if Firefox detects at least 8 processors when tiering is active, and 4 otherwise. Its separate hardcoded resistance path also returns 8 on macOS. Without these targets, the `dom.maxHardwareConcurrency` preference can cap the count. The two observations do not identify which browser setting or other condition produced 4; there is no evidence that GitHub Pages itself imposed the cap. Devicor neither diagnoses a privacy mode from the count nor tries to bypass a cap.
+
 ### In-app Windows model reports
 
 [node-device-detector](https://github.com/sanchezzzhak/node-device-detector) is a Matomo Device Detector port: it matches User-Agent and Client Hints against rule tables, and calls a generic macOS or Windows browser `desktop` even when the physical machine is a laptop. Devicor does not use that fallback as chassis evidence. It does read the `FBMD` field in a tagged Facebook Windows app User-Agent. Known [Lenovo 80VR](https://psref.lenovo.com/Detail/Lenovo_Legion_Y720_15?M=80VR001BUS), [80SM](https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/300-series/310-15isk/80sm), and [80E5](https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/lenovo-g-series-laptops/g50-80/80e5) machine types resolve locally; unrecognized codes stay `code`. A standard Firefox or Chrome User-Agent cannot supply this signal.
@@ -81,19 +100,20 @@ For computers, `hardware` contains `os`, `architecture`, `gpu`, `gpuApproximate`
 
 ## How iPhone estimation works
 
-1. Match `screen.width`, `screen.height`, and DPR against standard and Display Zoom modes, in either orientation. Rule out models that could not run the reported iOS version and use an explicitly named Apple chip from WebGL when available.
-2. On compatible Safari versions, read `texture-compression-bc` from the Apple WebGPU adapter. On iPhone, this distinguishes Apple8 GPUs such as the A16 in iPhone 15 from Apple9 GPUs such as the A18 in iPhone 16. A missing, fallback, or redacted adapter is **unknown**, not a negative. Devicor does not create a GPU device or run a benchmark.
+1. Match `screen.width`, `screen.height`, and DPR against standard and Display Zoom modes, in either orientation. Apply known launch OS bounds, including the minor version for selected iPhone and iPad models. Use the genuine Safari `Version/` token when WebKit freezes the OS token; a frozen token without a trusted version does not exclude newer models. Use an explicitly named Apple chip from WebGL when available.
+2. Read `texture-compression-bc` and, when informative, `subgroups` from a single Apple WebGPU adapter request. On iPhone, BC can distinguish the A16 in iPhone 15 from Apple9 GPUs such as the A18 in iPhone 16. On iPadOS, Apple documents BC exceptions for individual Apple7/8 GPUs, so their unverified support stays unknown. [WebKit gates subgroups on Metal 3](https://github.com/WebKit/WebKit/commit/ab0a2da91f2a99faf20e88c51b33b2c064a75a12), so a positive hardware observation can distinguish the A15 iPhone SE from the same-size A13 SE. An absent subgroup feature, or a missing, fallback, or redacted adapter, is **unknown**. Devicor does not create a GPU device or run a benchmark.
 3. Observe fast rendering cadence and test AV1 with known-good codecs as controls. WebKit's WebM AV1 path checks for a hardware decoder. An MP4 `probably` response alone is not enough: Devicor checks Media Capabilities for a power-efficient decode. GPU capabilities and observed fast cadence take precedence over conflicting codec results. An observed 60 fps is **not** evidence against ProMotion.
 4. Prefer an exact screen size over a near match, and standard display over Display Zoom among otherwise equal matches. Break remaining ties with the configured or bundled usage order, then release date. If all four standard 393 × 852 profiles remain indistinguishable, the default is iPhone 15 based on the usage snapshot, not on a hardware match.
 
 `estimate.confidence` is `medium` for a single compatible catalog model with an exact screen size and `low` for a tie-break, near match, or conflicting optional observations. These are evidence grades, **not measured probabilities**. `estimate.evidence` explains the choice without exposing a list of other models. A 60 Hz iPhone 14 Pro in Safari can still be labeled `iPhone 15` if the available signals are identical. A missing compatible profile falls back to the known device family; it does not guess a random phone.
 
-You can pass `iphoneOrder: ['iPhone 14 Pro', 'iPhone 15']` to `createDetector()` **if that ordering reflects your audience's independently measured usage**. It only breaks unresolved ties. `estimateIPhone: false` preserves reported-only behavior. `identify()` accepts captured `width`, `height`, `dpr`, `chip` (such as `A16`), `gpuBc` (boolean when known), `av1` (boolean when corroborated), and `refreshHz`. Only `detect()` performs the browser probes. `estimate.observed` and the demo's **Signals** panel expose the GPU, codec, and observed frame cadence results; `null` means unavailable or not checked.
+You can pass `iphoneOrder: ['iPhone 14 Pro', 'iPhone 15']` to `createDetector()` **if that ordering reflects your audience's independently measured usage**. It only breaks unresolved ties. `estimateIPhone: false` preserves reported-only behavior. `identify()` accepts captured `width`, `height`, `dpr`, `chip` (such as `A16`), `gpuBc` (boolean when known), `gpuSubgroups: true` (positive only), `av1` (boolean when corroborated), and `refreshHz`. Only `detect()` performs the browser probes. `estimate.observed` retains `ios` as a major number and adds the browser's `iosVersion` string; the demo's **Signals** panel also exposes GPU, codec, and observed frame cadence results. `null` means unknown or not checked.
 
 ### Research and data
 
 - [detect-apple-device](https://github.com/gormlabenz/detect-apple-device) is an open-source example of screen matching. [iOS Resolution](https://www.ios-resolution.com/) supplies logical display modes; [AppleDB](https://github.com/littlebyteorg/appledb/blob/main/API.md) supplies model names, release dates and chips. OS compatibility is checked against [iOS Ref](https://iosref.com/ios).
 - Apple documents BC texture support by GPU family in the [Metal Feature Set Tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf). [WebKit's WebGPU implementation](https://github.com/WebKit/WebKit/blob/20eaa761a17cddfa7df1a0db999d84f9eff35bff/Source/WebGPU/WebGPU/HardwareCapabilities.mm#L127-L132) exposes Metal's BC capability; WebGPU is available from [Safari 26](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/#webgpu).
+- Selected minor-version lower bounds are cross-checked against the earliest Apple restore builds listed by IPSW Downloads, for example [iPhone 16e](https://api.ipsw.me/v4/device/iPhone17,5?type=ipsw), [iPhone 17e](https://api.ipsw.me/v4/device/iPhone18,5?type=ipsw), and [iPad Air (M4)](https://api.ipsw.me/v4/device/iPad16,8?type=ipsw). Devicor does not rely on Safari reporting an OS patch number or contact IPSW at runtime.
 - WebKit documents [hardware-dependent AV1](https://webkit.org/blog/14445/webkit-features-in-safari-17-0/#av1), [WebM on iOS 17.4+](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/#media), [the iOS version freeze](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/#update-to-ua-string), and [the 60 fps cap](https://bugs.webkit.org/show_bug.cgi?id=294338). Its [WebM implementation](https://github.com/WebKit/WebKit/blob/c1666fc1689e20fe8613ddf27d5569dd16d463c3/Source/WebCore/platform/graphics/cocoa/SourceBufferParserWebM.cpp#L1558) explicitly requires the AV1 hardware decoder.
 - [DeviceAtlas](https://deviceatlas.com/resources/clientside/ios-hardware-identification) and [51Degrees](https://51degrees.com/documentation/_device_detection__features__apple_detection.html) report collisions between the iPhone 14 Pro and iPhone 15 despite client-side probes. Devicor ranks its own compatible profiles; it doesn't call these services or run rendering hashes or CPU benchmarks.
 - Default tie-breaks use the top ten by app usage in the [TelemetryDeck iPhone survey](https://telemetrydeck.com/survey/apple/iPhone/models/) for the week of 2026-10-26 ([CSV snapshot](https://cdn.sanity.io/files/8botbl6i/production/5b06346e99e688cee194d25c0e378af7343910a7.csv)). That sample ranks iPhone 15 ahead of iPhone 16; it is not a measure of your Safari visitors. Only the ordering, not market-share estimates, is bundled.
