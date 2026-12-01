@@ -1,8 +1,40 @@
 {
   "name": "devicor",
   "version": "3.3.0",
-  "private": true,
+  "description": "Browser device detection with reported models, evidence-based estimates, and independent form factors.",
+  "license": "BSD-3-Clause",
   "type": "module",
   "exports": "./devicor.js",
-  "scripts": { "test": "node --test", "catalog:update": "python3 tools/update_catalog.py" }
+  "files": [
+    "devicor.js",
+    "signals.js",
+    "catalog-store.js",
+    "iphone-estimate.js",
+    "desktop.js",
+    "catalog/*.json",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Fir3st/devicor.git"
+  },
+  "homepage": "https://fir3st.github.io/devicor/",
+  "bugs": {
+    "url": "https://github.com/Fir3st/devicor/issues"
+  },
+  "keywords": [
+    "device-detection",
+    "user-agent",
+    "client-hints",
+    "iphone",
+    "form-factor"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test",
+    "catalog:update": "python3 tools/update_catalog.py"
+  }
 }

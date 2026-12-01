@@ -17,6 +17,20 @@ Copy `devicor.js`, `signals.js`, `catalog-store.js`, `iphone-estimate.js`, `desk
 </script>
 ```
 
+### npm package preview
+
+The package is not published to the public registry yet. To build a local preview from this repository, run `npm pack --ignore-scripts` and install the resulting tarball into your application. The package exports ES modules and includes the `catalog/` JSON files; there are no runtime dependencies.
+
+```js
+import { createDetector } from 'devicor';
+
+// Copy node_modules/devicor/catalog/ to this public URL when using a bundler.
+const detector = createDetector({ catalogURL: '/assets/devicor/catalog/' });
+const { label, formFactor } = await detector.detect();
+```
+
+In Node, use an absolute HTTP(S) `catalogURL` and call `identify()` or `fromHeaders()` instead of `detect()`. The package does not read local JSON files through Node's `fetch()` or require the demo site as a catalog host.
+
 | Available information | `label` | `match` |
 | --- | --- | --- |
 | Native Apple identifier `iPhone15,4` or model number `A3090` | `iPhone 15` | `reported` |
@@ -161,3 +175,8 @@ swiftc -typecheck ios/DevicorBridge.swift  # macOS with Xcode
 ```
 
 The preview serves current working-tree demo files without HTTP caching. When bumping `package.json` for a release, update the demo's module URLs in `index.html` to the same version so a cached detector cannot be mixed with a newer page.
+
+## License
+
+Devicor's own work is licensed under [BSD-3-Clause](LICENSE). See
+[third-party notices](THIRD-PARTY-NOTICES.md) for catalog sources and the AppleDB license.
