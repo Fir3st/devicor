@@ -87,11 +87,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.3.0",
-    "./catalog-store.js": "./catalog-store.js?v=3.3.0",
-    "./desktop.js": "./desktop.js?v=3.3.0",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.3.0",
-    "./signals.js": "./signals.js?v=3.3.0"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.1",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.1",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.1",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.1",
+    "./signals.js": "./signals.js?v=3.4.0-preview.1"
   }
 }
 </script>
@@ -118,6 +118,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     'mac-cpu-ceilings': 'Reported CPU count rules out the matching Mac laptops' };
   const typeEvidence = { ...chassisEvidence, 'desktop-ua+touch': 'Desktop user agent and multitouch',
     'android-model-catalog': 'Verified Android model type in the catalog', 'xr-user-agent': 'Headset user agent',
+    'safari-immersive-vr': 'Safari supports immersive VR',
     'hbbtv-user-agent': 'HbbTV terminal user agent',
     'android-tablet-ua': 'Android tablet user-agent format', 'client-hints': 'Browser form-factor hint',
     'mac-laptop-prior': 'Mac notebook sales; no distinguishing chassis signal',
@@ -127,8 +128,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
   const modelEvidence = { gpu: 'Named chip', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
-    'standard-configuration': 'Standard configuration tie-break', ios: 'OS compatibility',
-    'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups' };
+    ios: 'OS compatibility',
+    'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence' };
 
   function signal(name, value) {
     const row = diagnostics[name];
@@ -140,7 +141,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     label.textContent = device.label;
     const { hardware, formFactor: factor } = device;
     const mac = hardware?.macProfile;
-    const used = device.estimate?.evidence ?? mac?.evidence ?? [];
+    const profile = device.estimate ?? device.modelDiagnostics;
+    const used = profile?.evidence ?? mac?.evidence ?? [];
     const basis = used.map(key => modelEvidence[key] ?? key).join(' · ');
     const prior = factor.source?.endsWith('-prior');
     const typeTitle = typeTitles[factor.type] ?? (factor.type[0].toUpperCase() + factor.type.slice(1));
@@ -151,22 +153,18 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
       : device.model ? 'Model reported' : mac?.generation ? `${mac.generation} series estimate${seriesConfidence} · ${basis}` : '';
     const macGenerationUnresolved = !device.model && !mac?.generation && used.includes('webgpu-texture');
     let guidance = '';
-    if (used.includes('standard-configuration')) {
-      guidance = 'Hardware and display fit this MacBook size and series. The chip variant shown is the standard configuration, not a browser report.';
-    } else if (macGenerationUnresolved || mac?.displayCanHelp) {
-      guidance = [
-        macGenerationUnresolved ? 'The GPU limit narrows the match, but the chip generation is still unknown.'
-          : prior ? 'These hardware signals do not distinguish a notebook from a desktop.' : '',
-        mac?.displayCanHelp ? 'If your Mac has a built-in display, move this window there and select Run again.' : '',
-      ].filter(Boolean).join(' ');
-    } else if (!device.model && (device.modelCode || device.family === 'iPhone' || device.deviceType === 'tablet' || hardware)) {
+    if (macGenerationUnresolved) {
+      guidance = 'The GPU limit narrows the match, but the chip generation is still unknown.';
+    } else if (device.modelDiagnostics?.reason === 'ambiguous') {
+      guidance = 'More than one model matches these browser signals.';
+    } else if (!device.model && (device.modelCode || device.family === 'iPhone' || device.family === 'Apple Vision' || device.deviceType === 'tablet' || hardware)) {
       guidance = device.modelCode ? 'The browser reported a code, but it did not identify a unique model.'
         : 'The browser did not provide enough information to identify a specific model.';
     }
     note.textContent = guidance;
     note.hidden = !guidance;
     source.textContent = basis || device.source || '—';
-    const observed = ['iphone-profile', 'ipad-profile'].includes(device.source) ? device.estimate?.observed : null;
+    const observed = ['iPhone', 'iPad'].includes(device.family) ? profile?.observed : null;
     signal('type-basis', typeEvidence[factor.source] ?? factor.source ?? 'No distinguishing signal');
     signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · browser version signal` : hardware?.os);
     signal('arch', hardware?.architecture);

@@ -20,8 +20,8 @@ LAST_IOS = {
     16: ['iPhone 8', 'iPhone 8 Plus', 'iPhone X'], 18: ['iPhone XS', 'iPhone XS Max', 'iPhone XR'],
 }
 # Launch firmware (IPSW), rounded down to the minor version Safari can report.
-# https://api.ipsw.me/v4/device/iPhone17,5?type=ipsw (see also iPhone18,5 and iPhone14,6).
-IPHONE_MIN_IOS_MINOR = {'iPhone SE (3rd generation)': 4, 'iPhone 16e': 3, 'iPhone 17e': 3}
+# https://api.ipsw.me/v4/device/iPhone17,5?type=ipsw (see also iPhone18,5, iPhone14,6 and iPhone19,4).
+IPHONE_MIN_IOS_MINOR = {'iPhone SE (3rd generation)': 4, 'iPhone 16e': 3, 'iPhone 17e': 3, 'iPhone Duo': 1}
 # Use only published hardware characteristics; do not infer future models from their names.
 FAST_DISPLAY = {'iPhone 17', 'iPhone Air', 'iPhone Duo'} | {
     f'iPhone {n} Pro{size}' for n in range(13, 19) for size in ('', ' Max')

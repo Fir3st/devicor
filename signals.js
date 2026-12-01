@@ -1,4 +1,10 @@
 const machine = /^(?:iPhone|iPad|iPod|Mac(?:Book(?:Pro|Air)?|mini|Pro|Studio)?|iMac(?:Pro)?|AppleTV|Watch|RealityDevice)\d+,\d+$/i;
+
+export function safariVersion(ua) {
+  // A Safari compatibility token alone does not make another browser Safari.
+  const version = /AppleWebKit\/[\d.]+ \(KHTML, like Gecko\) Version\/(\d{1,2})(?:\.(\d{1,2})(?:\.\d+)*)?(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(ua);
+  return version ? { major: +version[1], minor: version[2] === undefined ? null : +version[2] } : null;
+}
 const appleNumber = /^A\d{4}$/i;
 
 export function field(value, maxLength = 160) {

@@ -1,8 +1,8 @@
 import { androidPart, catalogReader } from './catalog-store.js';
 import { computerResult } from './desktop.js';
 import { estimateAppleMobile, phoneDisplay } from './iphone-estimate.js';
-import { appleFamily, bridgePending, browserSignals, deviceType, field, headerSignals, identity, isComputerFamily,
-  reportedPCChassis, waitForNativeAppleId } from './signals.js';
+import { appleFamily, boundedProbe, bridgePending, browserSignals, deviceType, field, headerSignals, identity,
+  isComputerFamily, reportedPCChassis, safariVersion, waitForNativeAppleId } from './signals.js';
 
 function modelLabel(brand, model) {
   if (!brand || brand === 'Apple' || model.toLowerCase().startsWith(brand.toLowerCase() + ' ')) return model;
@@ -79,6 +79,19 @@ export function createDetector({ estimateIPhone = true, estimateIPad = true, est
   async function resolve(signals, probe) {
     const id = identity(signals);
     const code = id.code ?? null;
+    if (probe && !code && !id.modelName && (id.family === 'Mac' || id.family === 'Apple') && signals.platform !== 'macOS') {
+      const xr = globalThis.navigator?.xr;
+      const safari = xr?.isSessionSupported && safariVersion(signals.userAgent);
+      // In stock Safari 18–27, immersive VR on a desktop-style UA is a visionOS capability.
+      // A permissions-policy rejection or missing device is unknown. Never request a session.
+      if (safari?.major >= 18 && safari.major <= 27 &&
+          await boundedProbe(() => xr.isSessionSupported('immersive-vr')) === true) {
+        return { label: 'Apple Vision', family: 'Apple Vision', brand: 'Apple', deviceType: 'xr',
+          model: null, modelCode: null, match: 'family', source: 'safari-immersive-vr',
+          formFactor: { type: 'xr', source: 'safari-immersive-vr', confidence: 'medium' },
+          catalogStatus: 'unused', catalogRevision: null };
+      }
+    }
     const desktopModeApple = !code && !id.modelName && id.family === 'Apple' && signals.maxTouchPoints > 1 &&
       /\bMacintosh\b/.test(signals.userAgent);
     const phoneSize = id.family === 'iPhone' || desktopModeApple ? phoneDisplay(signals) : null;
@@ -110,6 +123,12 @@ export function createDetector({ estimateIPhone = true, estimateIPad = true, est
       const estimate = doc && await estimateAppleMobile(doc, display, signals, probe, useIPad ? [] : order, estimatedFamily);
       if (!estimate) return result;
       const { model, ...basis } = estimate;
+      if (!model) {
+        // Matching phone profiles can still distinguish the form factor for a desktop UA.
+        if (couldBePhone) Object.assign(result, { family: estimatedFamily, label: estimatedFamily,
+          deviceType: 'phone', match: 'family', source: 'iphone-profile' });
+        return { ...result, modelDiagnostics: basis };
+      }
       return { ...result, label: model, model, family: estimatedFamily, brand: 'Apple', deviceType: useIPad ? 'tablet' : 'phone',
         match: 'estimated', source: `${part}-profile`, estimate: basis };
     }

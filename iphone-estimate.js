@@ -1,4 +1,4 @@
-import { appleChip, boundedProbe, webGLRenderer } from './signals.js';
+import { appleChip, boundedProbe, safariVersion, webGLRenderer } from './signals.js';
 
 const AVC = 'video/mp4; codecs="avc1.42E01E"';
 const VP9 = 'video/webm; codecs="vp09.00.10.08"';
@@ -14,16 +14,16 @@ export function phoneDisplay({ width, height, dpr }) {
 }
 
 function iosVersion(ua, family) {
-  // Other iOS browsers can append Safari/... without being Mobile Safari.
-  const safari = /AppleWebKit\/[\d.]+ \(KHTML, like Gecko\) Version\/(\d{1,2})(?:\.(\d{1,2})(?:\.\d+)*)?(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(ua);
-  const safariMajor = Number(safari?.[1]);
+  const safari = safariVersion(ua);
+  if (safari?.major >= 26) return safari;
   const reported = (family === 'iPad' ? /\bCPU (?:iPad )?OS (\d+)(?:[_.](\d+))?/i
     : /\bCPU iPhone OS (\d+)(?:[_.](\d+))?/i).exec(ua);
-  // The Mobile Safari version is useful when the OS token is frozen or absent in desktop mode.
-  const version = safariMajor >= 26 || (family === 'iPad' && /\bMacintosh\b/.test(ua) && safariMajor >= 13)
-    ? safari : reported;
-  if (!version || (version === reported && +version[1] === 18 && +version[2] >= 6 && safariMajor !== 18)) return null;
-  return { major: +version[1], minor: version[2] === undefined ? null : +version[2] };
+  if (reported) {
+    if (+reported[1] === 18 && +reported[2] >= 6 && safari?.major !== 18) return null;
+    return { major: +reported[1], minor: reported[2] === undefined ? null : +reported[2] };
+  }
+  // This is reached only for a mobile profile. Older minor versions of Safari and the OS can differ.
+  return safari?.major >= 13 && safari.major <= 18 && /\bMacintosh\b/.test(ua) ? { major: safari.major, minor: null } : null;
 }
 
 function mobileGPU() {
@@ -180,26 +180,22 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     const distance = Math.min(...matches.map(m => m.distance));
     matches = matches.filter(m => m.distance === distance);
   }
-  if (matches.length > 1 && matches.some(m => m.mode === 'standard')) {
-    const standard = matches.filter(m => m.mode === 'standard');
-    if (standard.length < matches.length) evidence.push('standard-display');
-    matches = standard;
-  }
-  let best = matches[0];
-  if (matches.length > 1) {
-    const byName = new Map(matches.map(match => [match.name, match]));
-    const site = byName.get(order.find(name => byName.has(name)));
-    const usage = byName.get(doc.salesOrder.find(name => byName.has(name)));
-    evidence.push(site ? 'site-prior' : usage ? 'usage-prior' : 'release-prior');
-    best = site ?? usage ?? matches.sort((a, b) => b.profile.released.localeCompare(a.profile.released) ||
-      a.name.localeCompare(b.name, 'en'))[0];
-  }
-  if (best.mode !== 'standard') evidence.push('display-zoom');
-  if (best.distance !== 0) evidence.push('nearby-size');
   const versionLabel = version?.minor == null ? ios?.toString() ?? null : `${ios}.${version.minor}`;
   const observed = { ios, iosVersion: versionLabel,
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
+
+  // The browser reports dimensions, not whether Display Zoom is on. Neither
+  // that setting nor a model's popularity or release date resolves a tie.
+  let best = matches[0];
+  if (matches.length > 1) {
+    const byName = new Map(matches.map(match => [match.name, match]));
+    best = byName.get(order.find(name => byName.has(name)));
+    if (!best) return { model: null, reason: 'ambiguous', evidence, observed };
+    evidence.push('site-prior');
+  }
+  if (best.mode !== 'standard') evidence.push('display-zoom');
+  if (best.distance !== 0) evidence.push('nearby-size');
   return { model: best.name, confidence: certainWithinCatalog ? 'medium' : 'low', evidence, observed };
 }

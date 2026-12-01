@@ -80,19 +80,7 @@ const common = (matches, select) => {
   return matches.every(([, p]) => select(p) === value) ? value : null;
 };
 
-function standardMacConfiguration(matches) {
-  // Use the entry configuration only when all matches share the same enclosure and generation.
-  const [[name, first]] = matches;
-  if (!name.includes(first.chip)) return null;
-  const enclosure = name.replace(first.chip, '');
-  const generation = first.chip.split(' ')[0];
-  if (!matches.every(([model, p]) => p.chip.split(' ')[0] === generation && model.includes(p.chip) &&
-      model.replace(p.chip, '') === enclosure)) return null;
-  const tiers = [generation, `${generation} Pro`, `${generation} Max`];
-  return tiers.map(tier => matches.find(([, p]) => p.chip === tier)?.[0]).find(Boolean) ?? null;
-}
-
-function matchMac(page, { chip, chipSource, display, displayAvailable, battery, appleSilicon, metalFloor, av1, logicalProcessors }) {
+function matchMac(page, { chip, chipSource, display, battery, appleSilicon, metalFloor, av1, logicalProcessors }) {
   if (!page?.doc) return null;
   let matches = Object.entries(page.doc.entries).filter(([, p]) => !chip || p.chip.toLowerCase() === chip.toLowerCase());
   const evidence = chip ? [chipSource] : [];
@@ -119,16 +107,18 @@ function matchMac(page, { chip, chipSource, display, displayAvailable, battery, 
     evidence.push('battery');
   }
   const preScreenChassis = common(matches, p => p.chassis);
-  const screenCanNarrow = displayAvailable && matches.length > 1 &&
-    matches.some(([, p]) => p.displays.length) &&
-    !matches.some(([, p]) => (p.chassis === 'laptop' || p.line === 'iMac') && !p.displays.length);
-  if (display && screenCanNarrow) {
+  if (display && matches.length > 1) {
     const [w, h] = display;
-    const screen = matches.filter(([, p]) => p.displays.some(([width, height]) =>
-      Math.abs(w - width) <= 1 && Math.abs(h - height) <= 1));
-    const distinctive = Math.abs(w / h - 1.6) > 0.02 && Math.abs(w / h - 16 / 9) > 0.02;
-    // A matching panel can help, but an unmatched screen might just be an external monitor.
-    if (screen.length && screen.length < matches.length && (chip || battery || distinctive)) {
+    let matchedMode = false;
+    // Unknown panel data cannot rule out a laptop or iMac. Never infer from an unmatched mode.
+    const screen = matches.filter(([, p]) => {
+      if (p.displays.some(([width, height]) => Math.abs(w - width) <= 1 && Math.abs(h - height) <= 1)) {
+        matchedMode = true;
+        return true;
+      }
+      return !p.displays.length && (p.chassis === 'laptop' || p.line === 'iMac');
+    });
+    if (matchedMode && screen.length < matches.length) {
       evidence.push('screen');
       matches = screen;
     }
@@ -139,17 +129,9 @@ function matchMac(page, { chip, chipSource, display, displayAvailable, battery, 
   const chassisSource = !chassis ? null : chassis !== preScreenChassis ? 'mac-screen'
     : evidence.includes('battery') ? 'battery'
     : chassis === 'desktop' && !chip && evidence.includes('cpu-capacity') ? 'mac-cpu-ceilings' : 'mac-profile';
-  let model = null;
-  if (chip || capabilityEvidence) {
-    if (matches.length === 1) model = matches[0][0];
-    else if (!chip && screenUsed && chassis === 'laptop') {
-      model = standardMacConfiguration(matches);
-      if (model) evidence.push('standard-configuration');
-    }
-  }
+  const model = matches.length === 1 && (chip || capabilityEvidence) ? matches[0][0] : null;
   return { model, chassis, chassisSource, evidence, line: common(matches, p => p.line),
     generation: capabilityEvidence ? common(matches, p => p.chip.split(' ')[0]) : null,
-    displayCanHelp: !model && !screenUsed && screenCanNarrow,
     confidence: screenUsed ? 'low' : 'medium' };
 }
 
@@ -164,7 +146,9 @@ export async function computerResult(result, signals, probe, readMac) {
   const logicalProcessors = Number.isSafeInteger(signals.logicalProcessors) && signals.logicalProcessors > 0
     ? signals.logicalProcessors : null;
   const os = osName(family, signals);
-  const display = readMac ? macDisplay(signals) : null;
+  // Only an explicit observation can establish that this output is built in.
+  // screen.isExtended=false also describes a desktop with one external monitor.
+  const display = readMac && signals.builtInDisplay === true ? macDisplay(signals) : null;
   const givenChassis = result.model ? (mac ? macChassis(result.model) : reportedPCChassis(result.model)) : null;
   const laptopGPU = !gpuApproximate && /\bLaptop GPU\b/i.test(gpu);
   const probeMac = probe && !!readMac && !namedChip;
@@ -186,7 +170,7 @@ export async function computerResult(result, signals, probe, readMac) {
   const av1 = typeof signals.av1PowerEfficient === 'boolean' ? signals.av1PowerEfficient : probedAV1;
   const chip = namedChip ?? adapter?.chip ?? null;
   const candidate = matchMac(page, { chip, chipSource: namedChip ? 'gpu' : 'webgpu-adapter', display,
-    displayAvailable: signals.multipleDisplays !== true, battery, appleSilicon, logicalProcessors, av1, metalFloor });
+    battery, appleSilicon, logicalProcessors, av1, metalFloor });
   let chassis = null, chassisSource = null;
   if (deviceType === 'tablet') {
     chassis = 'tablet';
@@ -211,7 +195,7 @@ export async function computerResult(result, signals, probe, readMac) {
     battery, multipleDisplays: typeof signals.multipleDisplays === 'boolean' ? signals.multipleDisplays : null,
     chassis, chassisSource };
   if (mac) hardware.macProfile = { generation: candidate?.generation ?? null, evidence: candidate?.evidence ?? [],
-    displayCanHelp: candidate?.displayCanHelp ?? false, webgpuTexture2D, av1PowerEfficient: av1 };
+    webgpuTexture2D, av1PowerEfficient: av1 };
   const enriched = { ...result, hardware };
   if (page) {
     enriched.catalogStatus = page.status;

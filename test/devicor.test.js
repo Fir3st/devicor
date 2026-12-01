@@ -46,6 +46,22 @@ test('iOS compatibility selects an older model and accounts for the frozen UA on
   assert.equal(modern.label, 'iPhone 17');
 });
 
+test('desktop-mode iPhone Safari can use the pre-26 OS major without an iPhone UA token', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15';
+  const result = await identify({ userAgent, maxTouchPoints: 5, width: 393, height: 852, dpr: 3 });
+  assert.equal(result.model, 'iPhone 14 Pro');
+  assert.equal(result.estimate.observed.iosVersion, '16');
+  assert.ok(result.estimate.evidence.includes('ios'));
+});
+
+test('Safari 27.0 cannot identify an iPhone Duo before its verified 27.1 launch firmware', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { width: 466, height: 678, dpr: 3 };
+  assert.equal((await identify({ ...input, userAgent: safari(18, 27) })).model, null);
+  assert.equal((await identify({ ...input, userAgent: safari(18, 27).replace('Version/27.0', 'Version/27.1') })).model, 'iPhone Duo');
+});
+
 test('AV1 at 390×844 distinguishes the 16e before the 17e launch firmware', async t => {
   const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 17e'] });
   const input = { ...phone, width: 390, height: 844, av1: true };
@@ -75,21 +91,22 @@ test('the 16e is incompatible with a pre-launch, unfrozen iOS 18 token', async t
 });
 
 for (const [av1, hz, model, confidence] of [
-  [false, 60, 'iPhone 15', 'low'],
+  [false, 60, null, null],
   [false, 120, 'iPhone 14 Pro', 'medium'],
   [true, 120, 'iPhone 15 Pro', 'medium'],
-  [true, 60, 'iPhone 16', 'low'],
-  [undefined, 60, 'iPhone 15', 'low'],
+  [true, 60, null, null],
+  [undefined, 60, null, null],
 ]) {
-  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → one estimated ${model}`, async t => {
+  test(`shared 393×852 display, AV1 ${av1}, ${hz} Hz → ${model ?? 'family only'}`, async t => {
     const api = await serve(t, staticPage);
     const { identify } = createDetector(api);
     const r = await identify({ ...phone, width: 852, height: 393, av1, refreshHz: hz });
-    assert.equal(r.label, model);
+    assert.equal(r.label, model ?? 'iPhone');
     assert.equal(r.model, model);
     assert.equal(r.modelCode, null);
-    assert.equal(r.match, 'estimated');
-    assert.equal(r.estimate.confidence, confidence);
+    assert.equal(r.match, model ? 'estimated' : 'family');
+    assert.equal(r.estimate?.confidence ?? null, confidence);
+    assert.equal(r.modelDiagnostics?.reason, model ? undefined : 'ambiguous');
     assert.equal('candidates' in r, false);
     assert.deepEqual(api.requests, ['/iphone.json']);
   });
@@ -106,8 +123,11 @@ test('device chip overrides the prior and display zoom still yields a model', as
 
 test('site model ordering breaks a tie but cannot override a hardware signal', async t => {
   const { identify } = createDetector({ ...await serve(t, staticPage), iphoneOrder: ['iPhone 14 Pro'] });
-  assert.equal((await identify({ ...phone, av1: false })).model, 'iPhone 14 Pro');
-  assert.equal((await identify({ ...phone, av1: true })).model, 'iPhone 16');
+  const optedIn = await identify({ ...phone, av1: false });
+  assert.equal(optedIn.model, 'iPhone 14 Pro');
+  assert.equal(optedIn.estimate.confidence, 'low');
+  assert.ok(optedIn.estimate.evidence.includes('site-prior'));
+  assert.equal((await identify({ ...phone, av1: true })).model, null);
 });
 
 test('mismatched displays and first-visit catalog failures do not fabricate a model', async t => {
@@ -174,7 +194,7 @@ test('detect reads Safari screen, AV1, and frame cadence without an installed br
   const api = await serve(t, staticPage);
   const setCadence = phoneBrowser(t);
   const { detect } = createDetector({ ...api, storage: null });
-  assert.equal((await detect()).label, 'iPhone 15');
+  assert.equal((await detect()).label, 'iPhone');
   setCadence(120);
   const fast = await detect();
   assert.equal(fast.label, 'iPhone 14 Pro');
@@ -184,15 +204,15 @@ test('detect reads Safari screen, AV1, and frame cadence without an installed br
 });
 
 for (const [gpuBc, mp4, supported, expected] of [
-  [false, 'probably', true, 'iPhone 15'],
-  [true, '', false, 'iPhone 16'],
+  [false, 'probably', true, 'iPhone 14 Pro'],
+  [true, '', false, 'iPhone 15 Pro'],
 ]) {
-  test(`Safari WebGPU BC=${gpuBc} distinguishes ${expected} even when the codec report disagrees`, async t => {
+  test(`Safari WebGPU BC=${gpuBc} and fast cadence distinguish ${expected} even when the codec report disagrees`, async t => {
     const api = await serve(t, staticPage);
     phoneBrowser(t, { mp4, mediaCapabilities: { decodingInfo: async () => ({ supported, powerEfficient: supported }) },
       gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false }, features: new Set([
         'texture-compression-astc', ...(gpuBc ? ['texture-compression-bc'] : []),
-      ]) }) } });
+      ]) }) } })(120);
     const device = await createDetector({ ...api, storage: null }).detect();
     assert.equal(device.model, expected);
     assert.ok(device.estimate.evidence.includes('gpu-bc'));
@@ -206,9 +226,8 @@ test('a bare MP4 probably response is not hardware AV1 support', async t => {
   const api = await serve(t, staticPage);
   phoneBrowser(t, { mp4: 'probably', mediaCapabilities: { decodingInfo: async () => ({ supported: true, powerEfficient: false }) } });
   const device = await createDetector({ ...api, storage: null }).detect();
-  assert.equal(device.model, 'iPhone 15');
-  assert.ok(device.estimate.evidence.includes('usage-prior'));
-  assert.equal(device.estimate.observed.av1, null);
+  assert.equal(device.model, null);
+  assert.equal(device.modelDiagnostics.observed.av1, null);
 });
 
 test('WebKit AV1 in controlled WebM distinguishes the 15 Pro even if MP4 is unavailable', async t => {
@@ -220,29 +239,66 @@ test('WebKit AV1 in controlled WebM distinguishes the 15 Pro even if MP4 is unav
   assert.equal(device.estimate.observed.frameHz, 120);
 });
 
+const largeIPhone = { ...phone, width: 430, height: 932,
+  userAgent: safari(18, 27).replace('Version/27.0', 'Version/27.2') };
+
+test('Safari at 430×932 with BC, AV1, and 67 fps reports a phone but not a specific model', async t => {
+  const { userAgent, width, height, dpr } = largeIPhone;
+  const setCadence = phoneBrowser(t, { userAgent, screen: { width, height }, dpr, mp4: 'probably', webm: 'probably',
+    gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false },
+      features: new Set(['texture-compression-astc', 'texture-compression-bc']),
+    }) } });
+  setCadence(67);
+  const device = await createDetector({ ...await serve(t, staticPage), storage: null }).detect();
+  assert.equal(device.label, 'iPhone');
+  assert.equal(device.model, null);
+  assert.equal(device.match, 'family');
+  assert.equal(device.modelCode, null);
+  assert.equal(device.formFactor.type, 'phone');
+  assert.equal(device.estimate, undefined);
+  assert.equal(device.modelDiagnostics.reason, 'ambiguous');
+  assert.ok(device.modelDiagnostics.evidence.includes('gpu-bc'));
+  assert.ok(!device.modelDiagnostics.evidence.includes('refresh-rate'));
+  assert.equal(device.modelDiagnostics.observed.frameHz, 67);
+  assert.equal(device.modelDiagnostics.observed.av1, true);
+});
+
+for (const [signal, evidence, model] of [
+  [{ refreshHz: 120 }, 'refresh-rate', 'iPhone 15 Pro Max'],
+  [{ chip: 'A18', refreshHz: 60 }, 'gpu', 'iPhone 16 Plus'],
+]) {
+  test(`shared 430×932 display: ${evidence} narrows the estimate to ${model} without a prior`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const device = await identify({ ...largeIPhone, gpuBc: true, av1: true, ...signal });
+    assert.equal(device.model, model);
+    assert.equal(device.estimate.confidence, 'medium');
+    assert.ok(device.estimate.evidence.includes(evidence));
+    assert.equal(device.modelDiagnostics, undefined);
+  });
+}
+
 test('an Apple fallback adapter cannot rule out BC support', async t => {
   const api = await serve(t, staticPage);
   phoneBrowser(t, { webm: 'probably', gpu: { requestAdapter: async () => ({
     info: { vendor: 'apple', isFallbackAdapter: true }, features: new Set(['texture-compression-astc']),
   }) } });
   const device = await createDetector({ ...api, storage: null }).detect();
-  assert.equal(device.model, 'iPhone 16');
-  assert.equal(device.estimate.observed.gpuBc, null);
-  assert.ok(device.estimate.evidence.includes('av1'));
+  assert.equal(device.model, null);
+  assert.equal(device.modelDiagnostics.observed.gpuBc, null);
+  assert.ok(device.modelDiagnostics.evidence.includes('av1'));
 });
 
 for (const [mode, handler, model, status] of [
-  ['online', staticPage, 'iPhone 15', 'current'],
-  ['offline', () => null, 'iPhone 16', 'stale'],
+  ['online', staticPage, 'iPhone 15 Pro', 'current'],
+  ['offline', () => null, null, 'stale'],
 ]) {
   test(`pre-BC browser cache: refresh on upgrade, or fall back as stale (${mode})`, async t => {
     const api = await serve(t, handler);
     const old = JSON.parse(await staticPage('/iphone.json'));
-    old.salesOrder = ['iPhone 16', 'iPhone 15'];
     for (const profile of Object.values(old.entries)) delete profile.bc;
     const records = new Map([[`devicor:1:${api.catalogURL}iphone.json`, JSON.stringify({ checkedAt: Date.now(), doc: old })]]);
     const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value) };
-    const result = await createDetector({ ...api, storage }).identify(phone);
+    const result = await createDetector({ ...api, storage }).identify({ ...phone, gpuBc: true, refreshHz: 120 });
     assert.equal(result.model, model);
     assert.equal(result.catalogStatus, status);
     assert.deepEqual(api.requests, ['/iphone.json']);
@@ -296,6 +352,15 @@ const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1
 const windowsUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36';
 const ipad = { userAgent: macUA, maxTouchPoints: 5, width: 1180, height: 820, dpr: 2 };
 
+test('ambiguous desktop-mode iPhone profiles still narrow the physical form factor', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...phone, userAgent: macUA, maxTouchPoints: 5, gpuBc: true });
+  assert.equal(result.label, 'iPhone');
+  assert.equal(result.match, 'family');
+  assert.equal(result.model, null);
+  assert.deepEqual(result.formFactor, { type: 'phone', source: 'desktop-ua+touch', confidence: 'medium' });
+});
+
 test('iPad desktop mode combines an explicit chip with orientation-independent display modes', async t => {
   const api = await serve(t, staticPage);
   const result = await createDetector(api).identify({ ...ipad, chip: 'M3' });
@@ -319,7 +384,7 @@ test('iPad estimates preserve reported IDs and can be disabled independently', a
   assert.deepEqual(api.requests, ['/apple.json']);
 });
 
-test('iPad mini with a shared display uses BC before the popularity or release prior', async t => {
+test('iPad mini with a shared display can be distinguished by BC', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify({ ...ipad, width: 744, height: 1133, gpuBc: false });
   assert.equal(result.model, 'iPad mini (6th generation)');
@@ -341,7 +406,8 @@ test('iPadOS minor compatibility separates the 11-inch M3 and M4 Air before the 
   assert.equal(before.model, 'iPad Air 11-inch (M3)');
   assert.equal(before.estimate.confidence, 'medium');
   const eligible = await identify({ ...input, userAgent: ipad.userAgent.replace(/Version\/[\d.]+/, 'Version/26.3') });
-  assert.equal(eligible.estimate.confidence, 'low');
+  assert.equal(eligible.model, null);
+  assert.equal(eligible.modelDiagnostics.reason, 'ambiguous');
 });
 
 test('iPadOS compatibility rules out unreleased and unsupported iPad generations', async t => {
@@ -352,37 +418,56 @@ test('iPadOS compatibility rules out unreleased and unsupported iPad generations
   assert.equal((await identify({ ...size, userAgent: ua(26), chip: 'A10' })).model, null);
 });
 
-test('iPad base model shares a panel with iPad Air; missing signals use a low-confidence usage prior', async t => {
+test('shared iPad display without distinguishing hardware stays at family level', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify(ipad);
-  assert.equal(result.model, 'iPad (A16)');
-  assert.equal(result.estimate.confidence, 'low');
-  assert.ok(result.estimate.evidence.includes('usage-prior'));
+  assert.equal(result.label, 'iPad');
+  assert.equal(result.model, null);
+  assert.equal(result.match, 'family');
+  assert.equal(result.formFactor.type, 'tablet');
+  assert.equal(result.modelDiagnostics.reason, 'ambiguous');
+});
+
+test('a standard mode does not disambiguate another model’s matching Display Zoom mode', async t => {
+  const page = JSON.parse(await staticPage('/iphone.json'));
+  const profile = page.entries['iPhone 15'];
+  page.entries = {
+    'Standard profile': { ...profile, displays: [[393, 852, 3, 'standard']] },
+    'Zoomed profile': { ...profile, displays: [[393, 852, 3, 'scaled']] },
+  };
+  page.salesOrder = ['Standard profile'];
+  const api = await serve(t, path => path === '/iphone.json' ? JSON.stringify(page) : null);
+  const result = await createDetector(api).identify(phone);
+  assert.equal(result.match, 'family');
+  assert.equal(result.model, null);
+  assert.equal(result.modelDiagnostics.reason, 'ambiguous');
 });
 
 test('positive Display P3 support distinguishes iPad Air from an sRGB iPad with the same screen size', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify({ ...ipad, p3: true });
-  assert.equal(result.model, 'iPad Air 11-inch (M3)');
-  assert.ok(result.estimate.evidence.includes('display-p3'));
+  assert.equal(result.model, null); // Several Air generations still match.
+  assert.ok(result.modelDiagnostics.evidence.includes('display-p3'));
   assert.equal((await identify({ ...ipad, p3: true, chip: 'A16' })).model, 'iPad (A16)');
 });
 
-test('fast iPad cadence separates a Pro from the same chip and standard iPad Air display size', async t => {
+test('fast iPad cadence narrows compatibility without picking the standard-size Pro over a zoomed Pro', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const display = { ...ipad, width: 1024, height: 1366, chip: 'M2' };
   const fast = await identify({ ...display, refreshHz: 120 });
-  assert.equal(fast.model, 'iPad Pro 12.9-inch (6th generation)');
-  assert.ok(fast.estimate.evidence.includes('refresh-rate'));
-  assert.equal((await identify({ ...display, refreshHz: 60 })).model, 'iPad Air 13-inch (M2)');
+  assert.equal(fast.model, null);
+  assert.ok(fast.modelDiagnostics.evidence.includes('refresh-rate'));
+  const slow = await identify({ ...display, refreshHz: 60 });
+  assert.equal(slow.model, null);
+  assert.ok(!slow.modelDiagnostics.evidence.includes('refresh-rate'));
   assert.equal((await identify({ ...display, multipleDisplays: true })).label, 'iPad');
 });
 
-test('Mac chip plus panel separates size and line without treating Intel in the UA as the chip', async t => {
+test('a verified built-in panel plus chip separates Mac models without trusting Intel in the UA', async t => {
   const api = await serve(t, staticPage);
   const { identify } = createDetector(api);
   const result = await identify({ userAgent: macUA, gpuRenderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)',
-    width: 1470, height: 956, dpr: 2 });
+    width: 1470, height: 956, dpr: 2, builtInDisplay: true });
   assert.equal(result.model, 'MacBook Air (13-inch, M4, 2025)');
   assert.equal(result.match, 'estimated');
   assert.equal(result.estimate.confidence, 'low');
@@ -403,6 +488,15 @@ test('Mac with a shared chip and an external display does not assume the laptop 
   assert.equal(battery.hardware.chassis, 'laptop');
 });
 
+test('one visible display does not identify a same-chip MacBook instead of a Mac Studio', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { userAgent: macUA, chip: 'M1 Max', width: 1024, height: 665, dpr: 2, multipleDisplays: false };
+  const result = await identify(input);
+  assert.equal(result.model, null);
+  assert.equal(result.hardware.chassis, null);
+  assert.equal(result.label, 'Mac (M1 Max)');
+});
+
 test('a chip unique to one Mac model does not need screen evidence', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify({ userAgent: macUA, chip: 'M1 Ultra', multipleDisplays: true });
@@ -413,7 +507,7 @@ test('a chip unique to one Mac model does not need screen evidence', async t => 
 
 test('a Mac with a redacted GPU never receives a generation from screen dimensions alone', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
-  const result = await identify({ userAgent: macUA, gpuRenderer: 'Apple GPU', width: 1512, height: 982, dpr: 2 });
+  const result = await identify({ userAgent: macUA, gpuRenderer: 'Apple GPU', width: 1512, height: 982, dpr: 2, builtInDisplay: true });
   assert.equal(result.label, 'MacBook Pro');
   assert.equal(result.match, 'family');
   assert.equal(result.model, null);
@@ -426,6 +520,30 @@ const firefoxMac = {
 };
 const m5Firefox = { ...firefoxMac, logicalProcessors: 18, webgpuTexture2D: 32767, av1PowerEfficient: true };
 
+test('desktop-like Safari can recognize the Apple Vision family without opening an XR session', async t => {
+  const userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15';
+  let ua = userAgent;
+  let available = async () => true;
+  const checkedModes = [];
+  const xr = { isSessionSupported: async mode => { checkedModes.push(mode); return available(); },
+    requestSession: () => assert.fail('Detection must not start a session') };
+  t.mock.getter(globalThis, 'navigator', () => ({ userAgent: ua, maxTouchPoints: 0, xr }));
+  const api = await serve(t, staticPage);
+  const { detect } = createDetector(api);
+  const headset = await detect();
+  assert.equal(headset.family, 'Apple Vision');
+  assert.equal(headset.model, null);
+  assert.deepEqual(headset.formFactor, { type: 'xr', source: 'safari-immersive-vr', confidence: 'medium' });
+  assert.deepEqual(checkedModes, ['immersive-vr']);
+  assert.deepEqual(api.requests, []);
+
+  available = async () => { throw new DOMException('XR blocked', 'SecurityError'); };
+  assert.equal((await detect()).family, 'Mac');
+  ua = userAgent.replace('Version/27.2 Safari/605.1.15', 'Chrome/142.0.0.0 Safari/605.1.15');
+  assert.equal((await detect()).family, 'Mac');
+  assert.deepEqual(checkedModes, ['immersive-vr', 'immersive-vr']);
+});
+
 test('real Firefox observations on the ultrawide narrow to the M5 series, not a specific chip or chassis', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const result = await identify(m5Firefox);
@@ -434,14 +552,13 @@ test('real Firefox observations on the ultrawide narrow to the M5 series, not a 
   assert.equal(result.hardware.macProfile.generation, 'M5');
   assert.ok(result.hardware.macProfile.evidence.includes('webgpu-texture'));
   assert.ok(result.hardware.macProfile.evidence.includes('cpu-capacity'));
-  assert.equal(result.hardware.macProfile.displayCanHelp, true);
   assert.equal(result.hardware.chip, null);
   assert.equal(result.hardware.chassis, null);
   assert.equal(result.model, null);
   assert.equal(result.formFactor.source, 'mac-laptop-prior');
 });
 
-test('four reported processors leave the Firefox Mac ambiguous until a distinctive display mode is observed', async t => {
+test('four reported processors leave the Firefox Mac ambiguous until a built-in display is established', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const input = { ...m5Firefox, logicalProcessors: 4 };
   const external = await identify(input);
@@ -449,33 +566,32 @@ test('four reported processors leave the Firefox Mac ambiguous until a distincti
   assert.equal(external.hardware.logicalProcessors, 4);
   assert.equal(external.hardware.macProfile.generation, null);
   assert.deepEqual(external.hardware.macProfile.evidence, ['webgpu-texture']);
-  assert.equal(external.hardware.macProfile.displayCanHelp, true);
   assert.equal(external.hardware.chassis, null);
   assert.equal(external.formFactor.source, 'mac-laptop-prior');
 
-  const panel = await identify({ ...input, width: 1800, height: 1169, dpr: 2 });
+  const panel = await identify({ ...input, width: 1800, height: 1169, dpr: 2, builtInDisplay: true });
   assert.equal(panel.label, 'MacBook Pro (M5 series)');
   assert.equal(panel.match, 'family');
   assert.equal(panel.model, null);
   assert.equal(panel.hardware.chip, null);
   assert.deepEqual(panel.formFactor, { type: 'laptop', source: 'mac-screen', confidence: 'low' });
 
-  const sharedMode = await identify({ ...input, width: 1512, height: 982, dpr: 2 });
+  const sharedMode = await identify({ ...input, width: 1512, height: 982, dpr: 2, builtInDisplay: true });
   assert.equal(sharedMode.label, 'MacBook Pro (Apple silicon)');
   assert.equal(sharedMode.hardware.macProfile.generation, null);
 });
 
-test('rechecking on the 14-inch panel adds model and notebook evidence without claiming the chip was read', async t => {
+test('a verified 14-inch panel adds notebook evidence without guessing the standard chip tier', async t => {
   const api = await serve(t, staticPage);
   const { identify } = createDetector(api);
   await identify(m5Firefox);
-  const panel = { ...m5Firefox, width: 1800, height: 1169, dpr: 2 };
+  const panel = { ...m5Firefox, width: 1800, height: 1169, dpr: 2, builtInDisplay: true };
   const result = await identify(panel);
-  assert.equal(result.model, 'MacBook Pro (14-inch, M5 Pro)');
-  assert.equal(result.match, 'estimated');
+  assert.equal(result.model, null);
+  assert.equal(result.label, 'MacBook Pro (M5 series)');
+  assert.equal(result.match, 'family');
   assert.equal(result.modelCode, null);
-  assert.equal(result.estimate.confidence, 'low');
-  assert.ok(result.estimate.evidence.includes('standard-configuration'));
+  assert.ok(result.hardware.macProfile.evidence.includes('screen'));
   assert.deepEqual(result.formFactor, { type: 'laptop', source: 'mac-screen', confidence: 'low' });
   assert.equal(result.hardware.chip, null);
   const extended = await identify({ ...panel, multipleDisplays: true });
@@ -612,13 +728,13 @@ test('macOS platform hint or a desktop Gecko UA keeps a multitouch Mac out of iP
   assert.equal(firefox.family, 'Mac');
   const ipadResult = await identify({ ...ipad, chip: 'M3' });
   assert.deepEqual(ipadResult.formFactor, { type: 'tablet', source: 'desktop-ua+touch', confidence: 'medium' });
-  assert.deepEqual(api.requests, ['/mac.json', '/ipad.json']);
+  assert.deepEqual(api.requests, ['/ipad.json']); // Unverified Mac screen dimensions do not request profiles.
 });
 
 test('an approximate renderer cannot override iPhone hardware evidence', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
-  const result = await identify({ ...phone, gpuRenderer: 'Apple A17 Pro, or similar', gpuBc: false });
-  assert.equal(result.model, 'iPhone 15');
+  const result = await identify({ ...phone, gpuRenderer: 'Apple A17 Pro, or similar', gpuBc: false, refreshHz: 120 });
+  assert.equal(result.model, 'iPhone 14 Pro');
   assert.equal(result.estimate.observed.chip, null);
 });
 
