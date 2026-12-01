@@ -25,6 +25,109 @@ Counts in the last three columns are correct exact-model outputs within the cata
 
 Mac: an exact chip resolves **4 of 61** profiles. Providing each model's first catalog display mode *with explicit built-in provenance* raises the count to **39 of 61** in this favorable scenario. Before the provenance requirement, the same-chip substitution stress set produced **384 wrong model outputs in 396 cases**. One was a single-screen **Mac Studio (M1 Max)** labelled as a **14-inch MacBook Pro (M1 Max)**. After the change, **all 396 are unresolved**, with no wrong model output. The stress set deliberately selects matching impostor modes; this is not an estimate of how often real external monitors cause errors.
 
+## iPhone 15 regression: match policy versus a hardware observation
+
+Replaying the `77fad06` and `00fef74` estimators against the same `00fef74` catalog isolates the match policy from caching and catalog updates. For Safari 27.2, `393×852@3`, BC and AV1 negative, and no positive fast cadence, `77fad06` returned `iPhone 15` using `usage-prior`; the preview returns `ambiguous`. If the modeled observation is instead 120 fps, both return `iPhone 14 Pro`. This is a reconstruction, not a capture of the reporting phone. At 60 fps across all 68 eligible iPhone model/display cases with modeled capabilities, the old policy chose 21 correct and 47 wrong models; the preview chose 8 correct and left 60 unresolved. Every case is weighted equally; these are not population accuracy rates.
+
+The audit also asks how much a *hypothetical trusted physical panel class* would add, independently of how quickly the page runs. In the 27.2 iPhone cohort, exact chip plus modeled capabilities resolves 33 of 68 cases with no fast cadence, 42 with positive fast cadence, and 48 with a trusted panel class in both directions. The last scenario resolves iPhone 15 versus iPhone 14 Pro, but still leaves 20 cases unresolved, including the standard modes of iPhone 12/12 Pro and iPhone 13/14. Chasing panel frequency alone cannot cover all models even if Safari exposes it reliably. The `unresolvedEvenWithChipAndPanelClass` list identifies which cases still need another observation.
+
+- **Geometry check:** Apple lists the same A16 chip and 1179×2556 native resolution for [iPhone 15](https://support.apple.com/en-us/111831) and [iPhone 14 Pro](https://support.apple.com/en-us/111849). Published [15](https://useyourloaf.com/blog/iphone-15-screen-sizes/) and [14 Pro](https://useyourloaf.com/blog/iphone-14-screen-sizes/) UIKit measurements give the same four safe-area insets in portrait and landscape. Safari's `env(safe-area-inset-*)` reflects the viewport and browser UI, not an independent panel ID. The native measurements provide no basis for a rule distinguishing this pair.
+- **Frame-clock check:** WebKit's [nominal display-rate property](https://github.com/WebKit/WebKit/blob/ebaa832eeb83b9ee65c6644036e45ec35737d0c0/Source/WebCore/animation/DocumentTimeline.cpp#L524) is gated by a [preference that defaults to off](https://github.com/WebKit/WebKit/blob/4b434fa2dbaa604f77da4cd23e5018782ac6e2ba/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml#L7284-L7290). A Worker is not an alternate monitor clock: [WebKit's Worker animation controller](https://github.com/WebKit/WebKit/blob/4d541ee463c91efb430ac662e09a7d4b5ff95be0/Source/WebCore/workers/WorkerAnimationController.cpp#L113-L123) schedules callbacks with a timer. In particular, a 60 fps observation cannot establish that the panel is 60 Hz.
+- **Video check:** Apple lists ProRes recording on the 14 Pro but ProRes playback on both. WebKit's WebCodecs video compression configuration does not accept ProRes. A camera-app feature is not evidence that a web codec support query can distinguish the same phones.
+
+No new automatic identification rule follows from these checks. If a human supplies an `Axxxx` model number from [Settings → General → About](https://support.apple.com/en-us/106343), the existing Apple identifier lookup uses a different, direct source of evidence. That is a manual confirmation route, not a workaround for silent detection.
+
+### Physical Safari comparison (2026-12-01)
+
+Ran the deployed hardware lab on one physical iPhone 15 and one iPhone 14 Pro in TestMu's public device pool. Both entries were listed as iOS 26, but the live Safari tokens were **26.6.1** and **26.5**, respectively. Both reported `393 × 852 @ 3`, the same WebGPU features and queried limits (including a 1 GiB maximum buffer), no AV1 in the tested configurations, and `probably` for ProRes 4444. The AVC and VP9 controls worked; `MediaSource` was absent in both runs. Idle cadence was about 60 fps for both. In one automatic-scroll run per phone, the lab observed 18 vs. 35 scroll-position changes (iPhone 15 vs. iPhone 14 Pro); these are counts over the probe window, not panel Hz. This difference is worth retesting with matching releases and repeated runs, but it does not yet justify a detector rule.
+
+### Deployed demo checks on additional physical iPhones (2026-12-01)
+
+Opened Devicor `3.4.0-preview.1` in stock Safari on five further TestMu devices. Every device displayed **Phone / iPhone** with no exact model; none was assigned a different model. The exact Safari version is from the browser, not the provider's major-version label. Numbers below are single observations, not panel rates or guaranteed hardware limits.
+
+| Physical device | Safari | CSS screen | BC / AV1 | Observed frame cadence | WebGPU max buffer |
+| --- | --- | --- | --- | --- | --- |
+| iPhone 13 | 26.6 | 390 × 844 @ 3 | no / no | 64 fps | 715,827,880 B |
+| iPhone 14 | 26.0 | 390 × 844 @ 3 | no / no | 66 fps | 322,122,544 B |
+| iPhone 15 Pro | 26.5 | 393 × 852 @ 3 | yes / yes | 67 fps | 1,073,741,824 B |
+| iPhone 17 | 27.2 | 402 × 874 @ 3 | not recorded | not recorded | not recorded |
+| iPhone SE (2nd generation) | 17.x (provider major only) | not recorded | not recorded | not recorded | not recorded |
+
+Replaying the captured iPhone 15 Pro inputs through the local pair-label change yields `iPhone 15 Pro / iPhone 16`. The iPhone 13 and 14 traces still yield only `iPhone`: five exact-display profiles remain (12, 12 Pro, 13, 13 Pro, 14). The different buffer limits do not establish a model cutoff: the Safari versions differ and the captured iPhone 15 Pro value is also shared by the previously tested iPhone 15 and 14 Pro. The iPhone 15 Pro Max slot was busy. This pass verified the visible demo output; it did not repeat the automatic-scroll experiment or establish a new runtime rule.
+
+### Pages preview.2 verification (2026-12-01)
+
+- **iPhone 15 Pro, Safari 26.5.2:** The deployed demo displayed `iPhone 15 Pro / iPhone 16`. The Signals panel showed `393 × 852 @ 3`, positive BC and AV1, and 67 fps observed. The model basis was display mode and BC; AV1 did not narrow the remaining pair.
+- **iPhone 15, Safari 26.6.1:** In this session `screen` reported `414 × 896 @ 3` despite the demo viewport being 393 CSS pixels wide. The demo incorrectly displayed `iPhone 11 Pro Max` using display mode and OS compatibility alone, with no GPU, codec, or cadence result. Running detection again reproduced it; all five loaded modules were from preview.2. The earlier iPhone 15 lab session reported `393 × 852 @ 3` with the same Safari version. [WebKit can substitute screen dimensions](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/LocalFrame.cpp) for fingerprinting protection, but the reason this particular session reported substituted dimensions was not verified. Do not recover hidden dimensions from the viewport; investigate an uncertainty guard that leaves the model unset when screen observations disagree.
+
+### Screen-bucket follow-up
+
+The iPhone 15 reproduced the mismatch in a new TestMu session: top-level portrait, `width=device-width, initial-scale=1`, scale 1, and both inner and document layout widths 393 px. The legacy `device-width` media query agreed with the 414 px **screen** report, not the layout. [WebKit's iOS implementation](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/WebPage/ios/WebPageIOS.mm) maps portrait widths above 390 px to the same `414 × 896` result when that protection is applied. The observations are consistent with that code; they do not prove why it was applied. The physical adapter did not expose BC or subgroups; the AVC and VP9 controls worked but both AV1 results were negative. Neither AV1 nor measured 65 fps narrows the BC-compatible set further.
+
+Ran the local patch and demo script in physical Safari using Web Inspector, without publishing it. On iPhone 15 the visible label was `iPhone 11–15 series`; Signals displayed raw `414 × 896 @ 3`, layout `393 × 695`, and the bucket/OS/BC basis. This is a set of compatible series, not a claim that the phone is from the iPhone 11 line. On the iPhone 15 Pro control (Safari 26.5.2, `393 × 852 @ 3`, BC and AV1 positive), the demo still displayed `iPhone 15 Pro / iPhone 16`. A genuine 414px profile and non-comparable layout contexts are covered by replay, not by a physical 11 Pro Max session.
+
+### Corroborated layout-width shortlist
+
+Replaced the broad series result with a rule that requires concordant widths at unit scale, a compatible catalog layout mode, and independent hardware evidence. The captured iPhone 15 trace now resolves to `iPhone 14 Pro / iPhone 15`. On physical Safari 26.6.1 an additional session naturally reported `393 × 852 @ 3` and the local demo showed that pair. Replaying only the previously captured `414 × 896` screen report in the same live Safari session kept the pair, with **Signals** showing the raw screen, `393 × 695` layout, and WebGPU BC evidence. Safari did not naturally substitute the dimensions in that additional session. The audit also caught a height-only substitution: Display Zoom on the iPhone 11 at `375 × 812 @ 2` can resemble the SE's `375 × 667 @ 2`, despite an agreeing width. This now stays unresolved without corroboration.
+
+The audit counts a shortlist only if the expected model is the sole estimate or is included in a two-model result. With modeled native geometry and capabilities on iOS 27.2, 14 of 68 iPhone display modes produce one model and 11 produce a correct pair; 43 are unresolved. Even a hypothetical named chip still leaves 10 unresolved. For 55 simulated substituted reports, matching the raw size alone without viewport context produced 22 wrong shortlists; the corroborated rule produced 8 exact estimates, 8 correct pairs and 39 unresolved, with no wrong shortlist in that scenario. These are replay counts, not measured browser accuracy or proof that arbitrary page zoom cannot alias a different layout mode.
+
+## Full iPhone catalog replay and additional TestMu checks
+
+Run `node tools/research/iphone-audit.mjs` for a Markdown report of every model, with outcomes across iOS and display modes and the exact label or pair in the latest modeled iOS cohort at 60 fps. All 55 normalized iPhone names from the identifier catalog have display profiles. Catalog `1796113401` yields 2,392 synthetic scenarios: 231 correct single models, 435 correct pairs, 1,726 unresolved and no wrong shortlist. These are modeled observations from the catalog, not an independent hardware audit, and a successful historical replay does not claim that those early Safari versions run the JavaScript.
+
+Additional physical sessions checked the rendered main label and **Signals**. Except for the patched iPhone 12 retest, these ran the deployed preview.2, not the working-tree build.
+
+| Physical device | Actual Safari | Screen | Shown / diagnostic basis |
+| --- | --- | --- | --- |
+| iPhone 12 | 14.1.2 (iOS 14.8.1) | 390 × 844 @ 3 | Initially empty: the shipped inline module could not parse top-level `await`. Moving the import into an async function exposed a second failure, missing `Object.hasOwn`. The local patch, run on the same phone via Web Inspector, showed `iPhone 12 / iPhone 12 Pro`, with display and OS evidence and a current catalog. |
+| iPhone 12 mini | 17.6 | 375 × 812 @ 3 | `iPhone`; display, OS and negative AV1, ~65 fps observed. More than two profiles remained; no wrong model was asserted. |
+| iPhone 13 Pro | 26.2 | 390 × 844 @ 3 | `iPhone`; display, OS and negative BC, no AV1, ~63 fps. The hardware adapter exposed no subgroups and a 1 GiB buffer limit; these do not establish A15. |
+| iPhone 14 Plus | 16.2 | 428 × 926 @ 3 | `iPhone`; display evidence, WebGPU and AV1 unknown, ~70 fps. Not enough to rule out the other compatible Max profiles. |
+| iPhone 16 Pro | 18.1 | 402 × 874 @ 3 | `iPhone 16 Pro`; display and OS compatibility. |
+| iPhone 17 Pro Max | 26.3 | 440 × 956 @ 3 | `iPhone 16 Pro Max / iPhone 17 Pro Max`; display and OS compatibility. |
+
+The newer pool selections attempted at the beginning of the pass did not open a usable session. The table and earlier sections record measured results only; other models are not physically verified. No paid upgrade or custom tunnel was used.
+
+## GitHub Pages retest: previews 3–5
+
+Replayed all 55 profiles against a byte-for-byte match of the preview.5 estimator and published catalog. The 2,392 synthetic scenarios produced 231 correct singles, 435 correct pairs, 1,726 unresolved and zero wrong shortlists. With the latest modeled iOS and 60 fps, 23 of 56 standard display modes returned the expected model or pair (Duo counts twice); 33 were unresolved. This does not meet the one-or-two-model target across the catalog.
+
+| Physical device | Preview | Safari | Screen | Visible result and Signals |
+| --- | --- | --- | --- | --- |
+| iPhone XR | 4 | 14.1.2 | 414 × 896 @ 2 | `iPhone 11 / iPhone XR`; display mode |
+| iPhone 12 | 4 | 14.0.2 | 390 × 844 @ 3 | `iPhone 12 / iPhone 12 Pro`; display and OS compatibility. Safari 14 uses the unversioned module URLs because it does not support import maps. |
+| iPhone 13 Pro | 4 | 26.2 | 390 × 844 @ 3 | `iPhone`; BC and AV1 negative; 65 fps does not rule out ProMotion |
+| iPhone 15 | 4 | 26.6.1 and 17.6 | 393 × 852 @ 3 | `iPhone 14 Pro / iPhone 15`; negative BC in 26.6.1, negative AV1 in 17.6 |
+| iPhone 15 Pro Max | 4 → 5 | 17.6 → 17.5 | 430 × 932 @ 3 | `iPhone` → `iPhone 15 Pro Max`. Both sessions reported power-efficient AV1 in MP4 and rejected WebM AV1. The iPhone 15 control on 17.6 did not report MP4 AV1 support. |
+| iPhone 18 Pro | 5 | 27.2 | 402 × 874 @ 3 | `iPhone`; BC is present, but not distinguishing |
+| iPhone Duo | 3 → 5 | 27.0 UA | 466 × 678 @ 3 | `iPhone` → `iPhone Duo`. The Safari token is now treated as major-only OS evidence. The 27.1 firmware bound was not changed. |
+
+On physical Duo, the deployed preview.5 still read `iPhone Duo` after unfolding and running detection again. The open layout was 951 × 589 px, but Safari continued reporting `screen` as 466 × 678 @ 3. The separate 626 × 890 @ 3 inner-screen report was covered by replay, not observed live. Several other TestMu slots were busy or failed to start, and the pool does not cover the historical catalog. The physical checks above are not a claim of testing every model.
+
+## Follow-up: 13 Pro, 18 Pro and legacy WebGL
+
+- **iPhone 13 Pro (Safari 26.2) vs. iPhone 13 (26.6.1), physical:** Both exposed `390 × 844 @ 3`, the same queried WebGPU feature set and 44 storage buffers per stage, no `document.timeline.maximumFrameRate`, positive ProRes 422 HQ type claims in QuickTime and MP4, and no AV1 for the tested type. The max-buffer reports were 1 GiB and 715,827,880 B respectively, but the Safari builds differ. The Pro's smooth-scroll sample produced ten observed position changes, spaced roughly 30 ms apart; it does not corroborate a fast panel. These probes cannot narrow the detector's 13 Pro output to a defensible pair on the measured build.
+- **iPhone 18 Pro vs. iPhone 17, physical:** Under the matched `Version/27.2` token, the same MP4 AV1 configuration at 4K60 Main 8, level 5.1 returned `probably`, supported, smooth and power-efficient on both. Both rejected the tested 8K30 and 8K60 configurations (indices 20/21, including the 10-bit 8K60 control). These are API reports, not playback tests. On additional sessions the captured WebGPU feature sets were identical, but the 18 Pro then exposed `Version/27.0`, so that comparison is not release-matched. That same session rounded the screen report to `414 × 896 @ 3` with a 402 px layout; width does not separate the 18 Pro from the other 402 px phones. No model-specific rule was added for either 18 Pro size.
+- **Older renderer reports:** The [published WebGL observations](https://51degrees.com/blog/device-detection-for-apple-iphone-and-ipad) include exact `PowerVR SGX 535` and `PowerVR SGX 543` strings. Added these as iPhone-only GPU-family constraints, not chip IDs. Catalog replay now separates iPhone 4 from 4S when the renderer is named and returns `iPhone 5 / iPhone 5c` for the shared SGX 543 at 320 × 568 @ 2 on iOS 10. Approximate and redacted renderers do not narrow it. These cases are fixtures, not physical measurements; the oldest stock Safari versions cannot load the current module-based demo.
+- **Diagnostic lab:** Now records the raw WebGL renderer and capabilities, layout and visual scale, nominal frame rate if exposed, and `ManagedMediaSource.isTypeSupported()` separately from `MediaSource`. This does not add probes to the live detector or upload results.
+
+## GitHub Pages retest: previews 6–8
+
+| Physical device | Preview | Safari | Visible result and Signals |
+| --- | --- | --- | --- |
+| iPhone Duo, folded | 7 → 8 | 27.0 UA | `iPhone` → `iPhone Duo` in the same session. Safari reported `414 × 896 @ 3` in both runs. The qualified viewport was `382 × 580`, with positive BC; preview.8 used the [documented cover viewport](https://webkit.org/blog/18486/webkit-features-for-safari-27-1/#viewport-sizes) without treating it as screen size. No equivalent live masked-screen capture was obtained while unfolded. |
+| iPhone XR | 8 | 14.0 | `iPhone 11 / iPhone XR`; `414 × 896 @ 2`, display mode. |
+| iPhone 15 | 8 | 17.6 | `iPhone 14 Pro / iPhone 15`; `393 × 852 @ 3`, AV1 rejected in both containers. |
+| iPhone 13 Pro | 7 | 17.7 | `iPhone`; `390 × 844 @ 3`, no distinct hardware report, 63 fps observed. |
+| iPhone 18 Pro | 8 | 27.0 UA | `iPhone`; `402 × 874 @ 3`, positive BC does not narrow the set. |
+| iPhone 18 Pro Max | 6 | 27.2 | `iPhone`; `440 × 956 @ 3`, positive BC does not narrow the set. |
+| iPad Pro 13-inch (M4) | 6 | 27.0.1 | `iPad`; `1032 × 1376 @ 2`, display mode also matches the M5. |
+
+The preview.7 regression replays an inconclusive MP4 hardware query with a negative WebM response. Preview.6 falsely picked the iPad mini (6th generation) over an equally compatible A17 Pro on that input; preview.7 keeps the AV1 result unknown. This was reproduced in a browser fixture, not observed as a wrong label on a physical iPad. Some TestMu slots were unavailable or never provided a usable inspector. The physical checks are not a full catalog sweep.
+
+With preview.8, `node tools/research/iphone-audit.mjs iPhone` and `node tools/research/iphone-audit.mjs iPad` cover all 55 iPhone and 46 iPad retail profiles. The iPhone replay had 259 correct singles, 451 correct pairs and 1,726 unresolved cases; the iPad replay had 199 correct singles and 2,447 unresolved cases. Neither run produced a wrong model within those scenarios. The iPhone figures include 44 additional legacy renderer scenarios; the iPad run covers both mobile and desktop-style Safari UA cases. The figures do not cover the separate no-layout stress set, which is not a reliable model match. All seven iPod touch machine IDs matched their catalog models when explicitly supplied; stock Safari still lacks a verified iPod model signal. None of these replays verifies historical browser startup.
+
 ## First implementation pass
 
 - **Mobile OS evidence:** For already identified iPhone/iPad candidates with an older desktop-style Safari UA and no OS token, use the Safari major only. Do not equate its pre-26 minor with the mobile OS minor. The audit reports that UA separately from a mobile UA. For iOS 16.6 it now yields 4 correct iPhone model/display outputs in 46 scenarios, the same as the full mobile UA in that cohort. The [iPhone Duo restore inventory](https://api.ipsw.me/v4/device/iPhone19,4?type=ipsw) also confirms its 27.1 launch lower bound, now in the catalog.
