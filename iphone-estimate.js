@@ -106,6 +106,63 @@ function frameCadence() {
 
 const isFast = hz => hz >= 85 && hz <= 125;
 
+// Core Animation can advance a native scroll while page rAF is capped at 60.
+// Count distinct positions over a sustained interval, not timer wakeups.
+function scrollCadence() {
+  const doc = globalThis.document;
+  if (!doc?.body || doc.visibilityState !== 'visible' || globalThis.top !== globalThis ||
+      !globalThis.requestAnimationFrame || !globalThis.cancelAnimationFrame ||
+      globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
+  const scroller = doc.createElement('div');
+  if (!scroller.animate || !scroller.scrollTo) return null;
+  scroller.style.cssText = 'position:fixed;top:10px;left:10px;width:16px;height:16px;z-index:9999;' +
+    'overflow:auto;transform:translateZ(0);overscroll-behavior:contain;pointer-events:none;opacity:.015';
+  scroller.setAttribute('aria-hidden', 'true');
+  const content = doc.createElement('div');
+  content.style.cssText = 'height:2600px;background:repeating-linear-gradient(#6778b9 0 15px,#fcfcfc 15px 35px)';
+  scroller.append(content);
+
+  return new Promise(resolve => {
+    const times = [];
+    let position = 0, animation, frame, sampler, timeout, peak = null, done = false;
+    const onVisibilityChange = () => finish(null);
+    function finish(rate) {
+      if (done) return;
+      done = true;
+      clearInterval(sampler);
+      clearTimeout(timeout);
+      globalThis.cancelAnimationFrame(frame);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
+      animation?.cancel();
+      scroller.remove();
+      resolve(rate);
+    }
+    function queueRenderingUpdate() { frame = globalThis.requestAnimationFrame(queueRenderingUpdate); }
+    try {
+      doc.body.append(scroller);
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+      animation = scroller.animate([{ opacity: .015 }, { opacity: .025 }],
+        { duration: 280, iterations: Infinity, direction: 'alternate' });
+      queueRenderingUpdate();
+      scroller.scrollTo({ top: 2000, behavior: 'smooth' });
+      sampler = setInterval(() => {
+        const next = scroller.scrollTop;
+        if (next <= position) return;
+        position = next;
+        times.push(performance.now());
+        if (times.length < 13) return;
+        const span = times[12] - times[0];
+        const rate = Math.round(12000 / span);
+        peak = Math.max(peak ?? 0, rate);
+        const quick = times.slice(1).filter((time, i) => time - times[i] >= 6 && time - times[i] <= 12).length;
+        if (rate >= 90 && rate <= 125 && quick >= 9) finish({ rate, fast: true });
+        times.shift();
+      }, 2);
+      timeout = setTimeout(() => finish({ rate: peak, fast: false }), 460);
+    } catch { finish(null); }
+  });
+}
+
 // WebKit's iOS WebPage::screenSizeForFingerprintingProtections returns the first
 // fixed size whose width is at least the portrait width, or the largest bucket.
 // Match the public grouping independently of the current CSS layout width.
@@ -225,9 +282,23 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     const distance = Math.min(...matches.map(m => m.distance));
     matches = matches.filter(m => m.distance === distance);
   }
+  // Only probe the observed 390×844 A-series collision, after cheaper
+  // signals. Keep different display cohorts unchanged until measured.
+  let scroll;
+  if (probe && family === 'iPhone' && /\biPhone\b/.test(ua) && safari?.major >= 26 && !bucket && !conflict &&
+      display[0] === 390 && display[1] === 844 && display[2] === 3 &&
+      signals.layoutAtUnitScale === true && layoutWidth === display[0] &&
+      signals.multipleDisplays !== true && signals.refreshHz == null && !cadence?.fast &&
+      matches.length > 2 && matches.every(m => m.distance === 0) &&
+      matches.filter(m => m.profile.fast !== false).length === 1 &&
+      matches.some(m => m.name === 'iPhone 13 Pro')) {
+    scroll = await scrollCadence();
+    if (scroll?.fast) narrow('scroll-cadence', p => p.fast !== false);
+  }
   const observed = { ...osObserved, ...(legacyGpu && { legacyGpu }),
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
-    av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null, ...geometry };
+    av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null,
+    ...(scroll && { scrollHz: scroll.rate }), ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
   if (bucket) {
     const diagnostics = { model: null, reason: 'screen-bucket', evidence, observed };

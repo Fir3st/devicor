@@ -200,7 +200,7 @@ test('mismatched displays and first-visit catalog failures do not fabricate a mo
 });
 
 function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, mediaCapabilities, gpu,
-  screen = { width: 393, height: 852 }, dpr = 3, layout } = {}) {
+  screen = { width: 393, height: 852 }, dpr = 3, layout, reducedMotion = false } = {}) {
   t.mock.getter(globalThis, 'navigator', () => ({ userAgent, mediaCapabilities, gpu }));
   let time = 0;
   let interval = 1000 / 60;
@@ -214,7 +214,7 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
         return '';
       },
     } : { getContext: () => null } },
-    screen, devicePixelRatio: dpr,
+    screen, devicePixelRatio: dpr, matchMedia: query => ({ matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion }),
     ...(layout ? { top: layout.embedded ? {} : globalThis, innerWidth: layout.width, innerHeight: layout.height,
       visualViewport: { width: layout.visualWidth ?? layout.width, scale: layout.scale ?? 1 } } : {}),
     requestAnimationFrame: callback => { queueMicrotask(() => callback(time += interval)); return 1; },
@@ -225,6 +225,57 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
     t.after(() => { if (prev) Object.defineProperty(globalThis, name, prev); else delete globalThis[name]; });
   }
   return hz => { interval = 1000 / hz; };
+}
+
+const scrollTrace13Pro = [25, 34, 43, 51, 60, 65, 73, 86, 91, 99, 108, 117, 126, 134, 143, 152, 156, 165, 174, 182, 191, 199, 208, 217];
+const scrollTrace13 = [73, 89, 105, 130, 146, 162, 177, 194, 210, 225, 241, 257, 274, 289, 305, 330, 346, 362, 378];
+
+for (const [scenario, trace, expected, reducedMotion = false] of [
+  ['13 Pro fast scroll', scrollTrace13Pro, 'iPhone 13 Pro'],
+  ['13 slow scroll', scrollTrace13, null],
+  ['batched scroll updates', [20, 24, 37, 41, 54, 58, 71, 75, 88, 92, 105, 109, 122, 126, 139, 143], null],
+  ['reduced motion skips the probe', [], null, true],
+]) {
+  test(`Safari 26 390px collision: ${scenario}`, async t => {
+    const api = await serve(t, staticPage);
+    phoneBrowser(t, { userAgent: safari(18, 26).replace('26.0', '26.2'), reducedMotion,
+      screen: { width: 390, height: 844, orientation: { type: 'portrait-primary' } },
+      layout: { width: 390, height: 680, meta: 'width=device-width, initial-scale=1' } });
+    const doc = globalThis.document;
+    const createElement = doc.createElement;
+    let ms = 0, pos = 0, inserted = 0, removed = 0, cancelled = 0;
+    doc.createElement = name => name === 'div' ? {
+      style: {}, append() {}, setAttribute() {}, scrollTo() {}, get scrollTop() { return pos; },
+      animate: () => ({ cancel() { cancelled++; } }), remove() { removed++; },
+    } : createElement(name);
+    doc.body = { append() { inserted++; } };
+    doc.addEventListener = () => {};
+    doc.removeEventListener = () => {};
+    const before = performance.now.bind(performance);
+    let sample, finish;
+    let sampling;
+    const started = new Promise(resolve => { sampling = resolve; });
+    t.mock.method(performance, 'now', () => sample ? ms : before());
+    t.mock.method(globalThis, 'setInterval', fn => { sample = fn; sampling(); return 1; });
+    t.mock.method(globalThis, 'clearInterval', () => {});
+    const setTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => {
+      if (delay === 460) { finish = fn; return 1; }
+      return setTimeout(fn, delay, ...args);
+    });
+    const requestFrame = globalThis.requestAnimationFrame;
+    Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: fn => sample ? 1 : requestFrame(fn) });
+    const checked = createDetector({ ...api, storage: null }).detect();
+    await Promise.race([started, checked]);
+    for (const time of trace) { ms = time; pos++; sample?.(); }
+    finish?.();
+    const result = await checked;
+    assert.equal(result.model, expected);
+    assert.equal(result.modelCode, null);
+    const diagnostics = result.estimate ?? result.modelDiagnostics;
+    assert.equal(diagnostics.evidence.includes('scroll-cadence'), expected !== null);
+    assert.deepEqual([inserted, removed, cancelled], reducedMotion ? [0, 0, 0] : [1, 1, 1]);
+  });
 }
 
 test('Safari 26.6.1 on iPhone 15 keeps both A16 models when the screen reports a shared bucket', async t => {
