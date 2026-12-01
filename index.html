@@ -88,11 +88,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.5",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.5",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.5",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.5",
-    "./signals.js": "./signals.js?v=3.4.0-preview.5"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.6",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.6",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.6",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.6",
+    "./signals.js": "./signals.js?v=3.4.0-preview.6"
   }
 }
 </script>
@@ -126,7 +126,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     'chromeos-laptop-prior': 'Laptops are the main ChromeOS form factor; no distinguishing chassis signal' };
   const typeTitles = { desktop: 'Desktop computer', computer: 'Computer · chassis unknown', mobile: 'Mobile device',
     unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
-  const modelEvidence = { gpu: 'Named chip', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
+  const modelEvidence = { gpu: 'Named chip', 'legacy-gpu': 'Legacy WebGL renderer', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
     ios: 'OS compatibility', 'screen-bucket': 'Possible Safari screen-size bucket', 'layout-width': 'Layout width at 1×', av1: 'AV1 support',
     'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence' };
@@ -181,7 +181,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     const computerGpu = hardware?.gpuApproximate ? `Approximate renderer · ${hardware.gpu}`
       : hardware?.gpu ?? (hardware?.chip ? `Apple ${hardware.chip}` : null);
     signal('gpu', observed ? [`WebGPU BC: ${support(observed.gpuBc)}`,
-      observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip].filter(Boolean).join(' · ') : computerGpu);
+      observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip, observed.legacyGpu].filter(Boolean).join(' · ') : computerGpu);
     signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);
     signal('gamut', observed?.p3 ? 'Display P3' : null);
     signal('codec', observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +

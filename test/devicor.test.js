@@ -71,6 +71,23 @@ test('desktop-mode iPhone Safari can use the pre-26 OS major without an iPhone U
   assert.ok(result.estimate.evidence.includes('ios'));
 });
 
+for (const [renderer, width, height, os, label, chip] of [
+  ['PowerVR SGX 543', 320, 568, 10, 'iPhone 5 / iPhone 5c', null],
+  ['PowerVR SGX 543', 320, 480, 7, 'iPhone 4S', null],
+  ['PowerVR SGX 535', 320, 480, 7, 'iPhone 4', null],
+  ['PowerVR SGX 543, or similar', 320, 568, 10, 'iPhone', null],
+]) {
+  test(`legacy renderer ${renderer} at ${width}×${height} on iOS ${os} → ${label}`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ userAgent: safari(os), width, height, dpr: 2, gpuRenderer: renderer });
+    const diagnostics = result.estimate ?? result.modelDiagnostics;
+    assert.equal(result.label, label);
+    assert.equal(result.modelCode, null);
+    assert.equal(diagnostics.observed.chip, chip);
+    assert.equal(diagnostics.observed.legacyGpu ?? null, renderer.endsWith('similar') ? null : renderer);
+  });
+}
+
 for (const [display, width, height, layout] of [
   ['outer (physical capture)', 466, 678, [382, 580]],
   ['inner, rotated (catalog replay)', 890, 626, undefined],

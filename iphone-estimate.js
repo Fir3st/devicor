@@ -5,6 +5,11 @@ const VP9 = 'video/webm; codecs="vp09.00.10.08"';
 const AV1_MP4 = 'video/mp4; codecs="av01.0.04M.08"';
 const AV1_WEBM = 'video/webm; codecs="av01.0.04M.08"';
 const PROBE_MS = 180;
+// Historic WebGL renderer names are GPU families, not unique SoC names.
+const legacyIPhoneGPUs = new Map([
+  ['PowerVR SGX 535', ['A4', 'Samsung S5L8920']],
+  ['PowerVR SGX 543', ['A5', 'A6']],
+]);
 
 export function phoneDisplay({ width, height, dpr }) {
   if (![width, height, dpr].every(n => Number.isFinite(n) && n > 0)) return null;
@@ -175,10 +180,14 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   if (!matches.length) return noMatch;
 
   let chip = typeof signals.chip === 'string' && signals.chip.trim();
+  let legacyGpu;
   if (!chip && new Set(matches.map(m => m.profile.chip)).size > 1) {
-    chip = appleChip(signals.gpuRenderer ?? (probe ? webGLRenderer() : null));
+    const renderer = signals.gpuRenderer ?? (probe ? webGLRenderer() : null);
+    chip = appleChip(renderer);
+    if (!chip && family === 'iPhone' && legacyIPhoneGPUs.has(renderer)) legacyGpu = renderer;
   }
   if (chip) narrow('gpu', p => !p.chip || p.chip.toLowerCase() === chip.toLowerCase(), true);
+  if (legacyGpu) narrow('legacy-gpu', p => !p.chip || legacyIPhoneGPUs.get(legacyGpu).includes(p.chip), true);
   if (!matches.length) return noMatch;
 
   const varies = trait => matches.some(m => m.profile[trait] === true) && matches.some(m => m.profile[trait] === false);
@@ -217,7 +226,7 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     const distance = Math.min(...matches.map(m => m.distance));
     matches = matches.filter(m => m.distance === distance);
   }
-  const observed = { ...osObserved,
+  const observed = { ...osObserved, ...(legacyGpu && { legacyGpu }),
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null, ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
