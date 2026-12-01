@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>Devicor · Safari hardware lab</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem 2rem; }
+  h1, h2 { line-height: 1.15; }
+  section { border-top: 1px solid GrayText; margin-top: 1.5rem; padding-top: 0.6rem; }
+  button { font: inherit; padding: 0.45rem 0.7rem; margin: 0.2rem 0; }
+  #scroller { height: 8rem; overflow: auto; overscroll-behavior: none; border: 1px solid GrayText; border-radius: 0.3rem; }
+  #scroller > ol { margin: 0; padding: 0 0 0 2.4rem; }
+  #scroller li { padding: 0.65rem; border-bottom: 1px solid GrayText; }
+  textarea { display: block; box-sizing: border-box; width: 100%; min-height: 14rem; font: 0.85rem/1.4 ui-monospace, monospace; }
+</style>
+<main>
+  <h1>Safari hardware lab</h1>
+  <p>Compare measurements from known phones. This page does not guess the model, play media, ask for permissions, store data, or send results anywhere.</p>
+  <section>
+    <h2>1. Hardware capabilities</h2>
+    <p>Open in Safari over HTTPS on a real phone. Keep the tab visible and leave settings unchanged for the first run.</p>
+    <button id="capabilities" type="button">Measure capabilities</button>
+  </section>
+  <section>
+    <h2>2. Display cadence</h2>
+    <p>Compare smooth programmatic scrolling with a continuous finger swipe inside the box. Neither result by itself establishes a panel’s maximum refresh rate.</p>
+    <button id="auto-scroll" type="button">Measure automatic scroll</button>
+    <button id="swipe" type="button">Measure swipe</button>
+    <div id="scroller" role="region" aria-label="Scroll test area" tabindex="0"><ol></ol></div>
+  </section>
+  <section>
+    <h2>3. Results</h2>
+    <p id="status" role="status">Ready.</p>
+    <label for="report">Copy this JSON with the known model and iOS version in your message.</label>
+    <textarea id="report" readonly spellcheck="false" wrap="off" rows="12"></textarea>
+  </section>
+</main>
+<script type="module">
+  const scroller = document.querySelector('#scroller');
+  const status = document.querySelector('#status');
+  const report = document.querySelector('#report');
+  const controls = [...document.querySelectorAll('button')];
+  const list = scroller.firstElementChild;
+  for (let i = 1; i <= 40; i++) {
+    const row = document.createElement('li');
+    row.textContent = `Scroll marker ${i}`;
+    list.append(row);
+  }
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const results = { schema: 1 };
+
+  function bounded(operation, ms = 750) {
+    let timer;
+    return Promise.race([
+      Promise.resolve().then(operation).catch(error => ({ error: error.name })),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'timeout' }), ms); }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  async function gpuInfo() {
+    if (!navigator.gpu) return null;
+    return bounded(async () => {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) return null;
+      const info = adapter.info;
+      return {
+        vendor: info?.vendor, architecture: info?.architecture, device: info?.device,
+        description: info?.description, fallback: info?.isFallbackAdapter ?? adapter.isFallbackAdapter ?? null,
+        features: [...adapter.features].sort(),
+        subgroupMinSize: info?.subgroupMinSize, subgroupMaxSize: info?.subgroupMaxSize,
+        maxBufferSize: adapter.limits.maxBufferSize, maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
+        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      };
+    });
+  }
+
+  // Change one AV1 parameter at a time where possible. Level indices 16–18
+  // are 5.0–5.2, and 20–21 are 6.0–6.1 (not decimal level numbers).
+  const av1 = [
+    ['av01.0.04M.08', 640, 360, 30, 800_000],
+    ['av01.0.16M.08', 3840, 2160, 30, 15_000_000],
+    ['av01.0.17M.08', 3840, 2160, 60, 15_000_000],
+    ['av01.0.17M.10', 3840, 2160, 60, 15_000_000],
+    ['av01.0.17M.10.0.110.09.16.09.0', 3840, 2160, 60, 15_000_000],
+    ['av01.0.18M.08', 3840, 2160, 120, 25_000_000],
+    ['av01.0.20M.08', 7680, 4320, 30, 40_000_000],
+    ['av01.0.21M.08', 7680, 4320, 60, 40_000_000],
+  ];
+
+  async function codecInfo() {
+    const video = document.createElement('video');
+    const rows = [];
+    for (const [type, container, control] of [
+      ['file', 'video/mp4', 'avc1.42E01E'], ['media-source', 'video/webm', 'vp09.00.10.08'],
+    ]) {
+      let timedOut = false;
+      for (const [codec, width, height, framerate, bitrate] of [[control, 640, 360, 30, 800_000], ...av1]) {
+        const contentType = `${container}; codecs="${codec}"`;
+        const config = { type, video: { contentType, width, height, framerate, bitrate } };
+        const decoding = navigator.mediaCapabilities?.decodingInfo && !timedOut ? await bounded(async () => {
+          const { supported, smooth, powerEfficient } = await navigator.mediaCapabilities.decodingInfo(config);
+          return { supported, smooth, powerEfficient };
+        }) : null;
+        timedOut ||= decoding?.error === 'timeout';
+        rows.push({ ...config, canPlay: video.canPlayType(contentType),
+          mediaSource: globalThis.MediaSource?.isTypeSupported(contentType) ?? null,
+          decoding });
+      }
+    }
+    return { rows, proRes4444: ['video/quicktime', 'video/mp4'].map(container => ({
+      container, canPlay: video.canPlayType(`${container}; codecs="ap4x"`),
+    })) };
+  }
+
+  function cadence(mode) {
+    return new Promise(resolve => {
+      const framesMs = [], scrollUpdatesMs = [];
+      const started = performance.now();
+      let previousFrame, frame, scrollTimer, timeout, previousPosition = scroller.scrollTop;
+      const round = n => Math.round(n * 10) / 10;
+      function stop() {
+        clearTimeout(timeout);
+        clearInterval(scrollTimer);
+        cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', stop);
+        resolve({ visibleThroughout: !document.hidden, elapsedMs: round(performance.now() - started), framesMs, scrollUpdatesMs });
+      }
+      function sample(now) {
+        if (previousFrame !== undefined) framesMs.push(round(now - previousFrame));
+        previousFrame = now;
+        frame = requestAnimationFrame(sample);
+      }
+      if (document.hidden) return stop();
+      document.addEventListener('visibilitychange', stop, { once: true });
+      frame = requestAnimationFrame(sample);
+      timeout = setTimeout(stop, mode === 'swipe' ? 3500 : 1000);
+      if (mode === 'idle') return;
+      scrollTimer = setInterval(() => {
+        const position = scroller.scrollTop;
+        if (position === previousPosition) return;
+        previousPosition = position;
+        scrollUpdatesMs.push(round(performance.now() - started));
+      }, 4);
+      if (mode === 'automatic') scroller.scrollTo({ top: 1000, behavior: 'smooth' });
+    });
+  }
+
+  async function run(key, message, measure) {
+    for (const button of controls) button.disabled = true;
+    status.textContent = message;
+    try {
+      results[key] = await measure();
+      status.textContent = 'Measurement complete. Results are ready to copy.';
+    } catch (error) {
+      results[key] = { error: error.name };
+      status.textContent = 'Measurement failed. The error is in the report.';
+    } finally {
+      report.value = JSON.stringify(results, null, 2);
+      for (const button of controls) button.disabled = false;
+    }
+  }
+
+  controls[0].addEventListener('click', () => run('capabilities', 'Measuring… keep this tab visible.', async () => {
+    const idle = await cadence('idle');
+    const [gpu, codecs] = await Promise.all([gpuInfo(), codecInfo()]);
+    return {
+      secureContext: isSecureContext,
+      safariVersion: /\bVersion\/([\d.]+)/.exec(navigator.userAgent)?.[1] ?? null,
+      screen: [screen.width, screen.height, devicePixelRatio], idle, gpu, codecs,
+    };
+  }));
+  controls[1].addEventListener('click', () => run('automaticScroll', 'Measuring… do not touch the scroll box.', () => {
+    if (reducedMotion.matches) return { skipped: 'prefers-reduced-motion' };
+    scroller.scrollTop = 0;
+    return cadence('automatic');
+  }));
+  controls[2].addEventListener('click', () => run('swipe', 'Swipe now, inside the scroll box.', () => {
+    scroller.scrollTop = 0;
+    return cadence('swipe');
+  }));
+</script>
+</html>
