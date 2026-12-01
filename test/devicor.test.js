@@ -396,6 +396,19 @@ test('a bare MP4 probably response is not hardware AV1 support', async t => {
   assert.equal(device.modelDiagnostics.observed.av1, null);
 });
 
+test('a failed MP4 hardware query and negative WebM do not mislabel an iPad mini', async t => {
+  const api = await serve(t, staticPage);
+  const userAgent = safari(18).replace('(iPhone; CPU iPhone OS', '(iPad; CPU OS');
+  phoneBrowser(t, { userAgent, screen: { width: 744, height: 1133 }, dpr: 2, mp4: 'probably', webm: '',
+    mediaCapabilities: { decodingInfo: async () => { throw new TypeError('Capability unavailable'); } } });
+  const device = await createDetector({ ...api, storage: null }).detect();
+  assert.equal(device.label, 'iPad');
+  assert.equal(device.model, null);
+  assert.equal(device.formFactor.type, 'tablet');
+  assert.equal(device.modelDiagnostics.observed.av1, null);
+  assert.equal(device.modelDiagnostics.observed.av1Webm, '');
+});
+
 test('Safari 17.6 on 15 Pro Max can report hardware AV1 in MP4 without AV1 playback in WebM', async t => {
   const api = await serve(t, staticPage);
   const userAgent = safari(17).replace('17_7', '17_6_1').replace('Version/17.0', 'Version/17.6');

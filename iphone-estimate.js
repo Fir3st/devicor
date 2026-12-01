@@ -70,9 +70,8 @@ async function av1Support() {
     const av1Media = info?.supported === false ? 'unsupported' : info?.supported === true
       ? efficient ? 'power-efficient' : 'not-power-efficient' : null;
     // WebKit's AV1 capability check uses VideoToolbox's hardware-accelerated
-    // profile flag. Rejection of the WebM container doesn't negate that result.
-    const av1 = efficient ? true : av1Webm === '' ? false : null;
-    return { ...playback, av1, av1Media };
+    // profile flag. A WebM rejection doesn't settle an inconclusive MP4 check.
+    return { ...playback, av1: efficient ? true : null, av1Media };
   } catch { return null; }
 }
 
