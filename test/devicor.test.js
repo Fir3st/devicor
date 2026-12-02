@@ -422,6 +422,30 @@ test('a rounded screen with unqualified layout does not use a graphics challenge
   assert.equal(result.modelDiagnostics.observed.webGLRender, undefined);
 });
 
+const firefoxIPhone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/155 Mobile/15E148 Version/26.4';
+const proMaxPair = 'iPhone 17 Pro Max / iPhone 18 Pro Max';
+for (const [scenario, overrides, expected] of [
+  ['reported signals alone', {}, 'iPhone'],
+  ['verified 8×', { webGLRender: { samples: 8 } }, proMaxPair],
+  ['verified 4×', { webGLRender: { samples: 4 } }, 'iPhone'],
+  ['unqualified layout', { layoutAtUnitScale: false, webGLRender: { samples: 8 } }, 'iPhone'],
+  ['different engine', { userAgent: firefoxIPhone.replace('AppleWebKit/605.1.15', 'Gecko/155'),
+    webGLRender: { samples: 8 } }, 'iPhone'],
+  ['FP32 matching a Safari result', { userAgent: firefoxIPhone.replace('Version/26.4', 'Version/27.2 Safari/604.1'),
+    webGLRender: { samples: 8, fp32Subnormals: 'preserved' } }, proMaxPair],
+]) {
+  test(`Firefox iOS Pro Max geometry: ${scenario}`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ userAgent: firefoxIPhone, width: 440, height: 956, dpr: 3, gpuBc: true,
+      layoutViewport: [440, 780], layoutAtUnitScale: true, ...overrides });
+    assert.equal(result.label, expected);
+    assert.equal(result.model, null);
+    assert.equal(result.modelCode, null);
+    assert.equal(result.modelDiagnostics.observed.ios, null);
+    assert.equal(result.modelDiagnostics.observed.webGLRender?.fp32Subnormals, undefined);
+  });
+}
+
 const a15Encode = { avcSlices: [5855, 268, 316, 359, 254, 186, 269, 318], hevcIdr: 4110 };
 test('428px on Safari 26.6.1 needs the complete A15 codec observation and the 21-workgroup step', async t => {
   const { identify } = createDetector(await serve(t, staticPage));

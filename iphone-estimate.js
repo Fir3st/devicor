@@ -697,6 +697,7 @@ function screenMatches(entries, [w, h, dpr], bucket, layoutWidth) {
 export async function estimateAppleMobile(doc, display, signals, probe, order, family) {
   const ua = signals.userAgent;
   const safari = safariVersion(ua);
+  const iphoneWebKit = family === 'iPhone' && /\(iPhone;[^)]*\) AppleWebKit\/\d/.test(ua);
   const mobileSafari = family === 'iPhone' && safari && /\biPhone\b/.test(ua);
   const layout = Array.isArray(signals.layoutViewport) ? signals.layoutViewport : [];
   const [layoutWidth, layoutHeight] = layout;
@@ -831,12 +832,12 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     matches = matches.filter(m => m.distance === distance);
   }
   const graphicsMatches = bucket ? matches.filter(match => match.layoutMatch) : matches;
-  const comparableRender = mobileSafari && (safari.major === 26 || safari.major === 27) && !chip && !conflict &&
+  const comparableRender = iphoneWebKit && !chip && !conflict &&
     display[2] === 3 && signals.multipleDisplays !== true && signals.layoutAtUnitScale === true &&
     (bucket || layoutWidth === display[0]) && graphicsMatches.length > 1 && graphicsMatches.every(m => m.distance === 0);
-  // Unlike 8× MSAA, denormal handling is allowed to change in the shader
-  // compiler. Compare it only on the exact build token and layouts tested.
-  const compareFP32 = comparableRender && proLayout && /\bVersion\/27\.2 (?:Mobile\/\w+ )?Safari\//.test(ua) &&
+  // The actual 8× resolve is hardware evidence in iPhone WebKit, including
+  // non-Safari browsers. Denormal handling may change in the shader compiler.
+  const compareFP32 = comparableRender && mobileSafari && proLayout && /\bVersion\/27\.2 (?:Mobile\/\w+ )?Safari\//.test(ua) &&
     graphicsMatches.every(m => m.mode === 'standard' && proLayoutChips.has(m.profile.chip)) &&
     graphicsMatches.some(m => m.profile.chip === 'A20 Pro') && graphicsMatches.some(m => knownMSAA8.test(m.profile.chip) && m.profile.chip !== 'A20 Pro');
   const afterMSAA8 = graphicsMatches.filter(m => !preMSAA8.test(m.profile.chip));
