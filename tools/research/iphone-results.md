@@ -101,6 +101,27 @@ The iPhone 12 Pro replays supply a qualified layout at the recorded 390 px width
 - iPhone 14, Safari 26.6.1: iPhone 13 Pro / iPhone 14
 - iPhone 12 Pro, Safari 27.0.1: iPhone 12 / iPhone 12 Pro
 
+## Follow-up on the nine models without a synthetic shortlist
+
+The 13, 14 and 14 Plus already have successful recorded joint replays above. The following cases do not count toward the fixed synthetic matrix.
+
+- iPhone 11 Pro — shared 375 px mode without a distinctive signal (modeled baseline): iPhone
+- iPhone 12 mini — separate A14 control projected to 375 px with modeled Apple7 corroboration: iPhone 12 Pro Max / iPhone 12 mini
+- iPhone 13 mini — rounded 375 px codec/timing capture combined with separate 4× RG32F control and AV1 absent: iPhone 13 Pro Max / iPhone 13 mini
+- iPhone 13 mini — same physical Safari 27.0.1 session: native geometry, full codecs, step 17 and verified 4× RG32F: iPhone 13 Pro Max / iPhone 13 mini
+- iPhone 17 — verified 8× and a modeled explicit iOS 26.4 token: iPhone 17 / iPhone 17 Pro
+- iPhone 17 — same GPU operation and frozen iOS token: iPhone
+- iPhone 17 Pro — verified 8× and a modeled explicit iOS 26.4 token: iPhone 17 / iPhone 17 Pro
+- iPhone 17 Pro — same GPU operation and frozen iOS token: iPhone
+- iPhone 18 Pro — recorded 11/10/11 ms workload with qualified layout and positive BC: iPhone 18 Pro
+
+## Captured 402 px GPU pressure replays
+
+- iPhone 16 Pro, Safari 27.0.1, observed step 32: iPhone 16 Pro
+- iPhone 17, Safari 27.2, observed step 36: iPhone 17
+- iPhone 17 Pro, Safari 26.0, observed step 44: iPhone 17 Pro
+- iPhone 18 Pro, Safari 27.0, observed step 56: iPhone 18 Pro
+
 ## Latest modeled iOS, standard mode and 60 fps
 
 | Device | Modeled iOS | Screen | Estimated model or pair |

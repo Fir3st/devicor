@@ -107,6 +107,11 @@ const videoPatterns = [
 ];
 const videoModels = new Set(['iPhone 12 Pro Max', 'iPhone 13 Pro Max', 'iPhone 14 Plus']);
 const models390 = new Set(['iPhone 12', 'iPhone 12 Pro', 'iPhone 13', 'iPhone 13 Pro', 'iPhone 14']);
+const videoChips375 = new Map([
+  ['iPhone 12 mini', 'A14'], ['iPhone 12 Pro Max', 'A14'],
+  ['iPhone 13 mini', 'A15'], ['iPhone 13 Pro Max', 'A15'], ['iPhone 14 Plus', 'A15'],
+  ['iPhone 14 Pro Max', 'A16'], ['iPhone 15 Plus', 'A16'],
+]);
 let pendingVideoEncode;
 
 function videoPattern(slices) {
@@ -409,7 +414,14 @@ function gpuMemorySamples(adapter) {
 }
 
 const workgroupCounts = [16, 17, 20, 21];
+const pressureCounts = [16, 24, 28, 32, 36, 40, 44, 48, 56, 64];
+const pressureModels = new Map([
+  [32, ['iPhone 16 Pro', 'A18 Pro']], [36, ['iPhone 17', 'A19']],
+  [44, ['iPhone 17 Pro', 'A19 Pro']], [56, ['iPhone 18 Pro', 'A20 Pro']],
+]);
+const pressureProfiles = new Map(pressureModels.values());
 let pendingWorkgroups;
+let pendingPressure;
 
 function workgroupStep(us) {
   if (!workgroupCounts.every(n => Array.isArray(us?.[n]) && us[n].length === 3 &&
@@ -424,71 +436,119 @@ function workgroupStep(us) {
   return at17 >= 2 && !at21 ? 17 : at21 >= 2 && !at17 ? 21 : null;
 }
 
-async function measureWorkgroups(adapter, keepDevice, active) {
-  const gpu = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
-  if (!keepDevice(gpu)) return null;
-  const order = [...workgroupCounts, ...workgroupCounts.slice().reverse(), ...workgroupCounts];
-  const width = 64, stride = (21 * width + 1) * 4, bytes = order.length * 16;
+function pressureBoundary(trials) {
+  if (!Array.isArray(trials) || trials.length !== 4) return null;
+  for (const trial of trials) {
+    if (!Array.isArray(trial) || trial.length !== pressureCounts.length) return null;
+    for (const row of trial) {
+      if (!Array.isArray(row) || row.length !== 3 || ![0, 1, 2].every(i => Number.isFinite(row[i]) && row[i] > 0)) return null;
+    }
+  }
+  // The A18 Pro can have later steps too. Use the first step of both heavy sweeps,
+  // not whichever step happens to agree with a candidate.
+  const ratios = (trial, i) => trial[i].map((time, j) => time / trial[i - 1][j]);
+  const firstStep = trial => pressureCounts.findIndex((_, i) => i > 0 && ratios(trial, i).filter(r => r >= 1.6).length >= 2);
+  const i = firstStep(trials[0]);
+  if (i < 1 || i !== firstStep(trials[3]) || !pressureModels.has(pressureCounts[i])) return null;
+  const heavy = trial => ratios(trial, i).filter(r => r >= 1.6 && r <= 2.3).length >= 2;
+  const light = trial => ratios(trial, i).filter(r => r >= .85 && r <= 1.25).length >= 2;
+  return heavy(trials[0]) && heavy(trials[3]) && light(trials[1]) && light(trials[2]) ? pressureCounts[i] : null;
+}
+
+async function sweepWorkgroups(gpu, active, counts, words) {
+  const order = [...counts, ...counts.slice().reverse(), ...counts];
+  const width = 64, largest = counts[counts.length - 1], stride = (largest * width + 1) * 4, bytes = order.length * 16;
+  const shift = 32 - Math.log2(words);
   const queries = gpu.createQuerySet({ type: 'timestamp', count: 2 * order.length });
   const usage = globalThis.GPUBufferUsage;
   const times = gpu.createBuffer({ size: bytes, usage: usage.QUERY_RESOLVE | usage.COPY_SRC });
   const output = gpu.createBuffer({ size: stride, usage: usage.STORAGE | usage.COPY_DST | usage.COPY_SRC });
   const read = gpu.createBuffer({ size: bytes + order.length * stride, usage: usage.MAP_READ | usage.COPY_DST });
-  const module = gpu.createShaderModule({ code: `
-    var<workgroup> table: array<u32, 4096>;
+  try {
+    const module = gpu.createShaderModule({ code: `
+    var<workgroup> table: array<u32, ${words}>;
     @group(0) @binding(0) var<storage, read_write> out: array<u32>;
     @compute @workgroup_size(64) fn main(@builtin(local_invocation_index) lane: u32,
         @builtin(global_invocation_id) id: vec3u) {
-      for (var j = lane; j < 4096u; j += 64u) { table[j] = j ^ id.y ^ 1337u; }
+      for (var j = lane; j < ${words}u; j += 64u) { table[j] = j ^ id.y ^ 1337u; }
       workgroupBarrier();
       var x = id.x + 1u;
-      for (var k = 0u; k < 1024u; k++) { x = x * 1664525u + table[x >> 20u]; }
+      for (var k = 0u; k < 1024u; k++) { x = x * 1664525u + table[x >> ${shift}u]; }
       out[id.x] = x;
     }` });
-  const pipeline = await gpu.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
-  if (!active()) return null;
-  const bind = gpu.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: output } }] });
-  function dispatch(commands, n, index) {
-    const pass = commands.beginComputePass(index === undefined ? {} : { timestampWrites: {
-      querySet: queries, beginningOfPassWriteIndex: index * 2, endOfPassWriteIndex: index * 2 + 1 } });
-    pass.setPipeline(pipeline); pass.setBindGroup(0, bind); pass.dispatchWorkgroups(n); pass.end();
-  }
-  const warm = gpu.createCommandEncoder();
-  dispatch(warm, 21);
-  gpu.queue.submit([warm.finish()]);
-  await gpu.queue.onSubmittedWorkDone();
-  if (!active()) return null;
-  const commands = gpu.createCommandEncoder();
-  for (const [i, n] of order.entries()) {
-    commands.clearBuffer(output);
-    dispatch(commands, n, i);
-    commands.copyBufferToBuffer(output, 0, read, bytes + i * stride, stride);
-  }
-  commands.resolveQuerySet(queries, 0, 2 * order.length, times, 0);
-  commands.copyBufferToBuffer(times, 0, read, 0, bytes);
-  gpu.queue.submit([commands.finish()]);
-  await read.mapAsync(globalThis.GPUMapMode.READ);
-  if (!active()) return null;
-  const data = read.getMappedRange(), stamps = new BigUint64Array(data, 0, 2 * order.length);
-  const us = { 16: [], 17: [], 20: [], 21: [] };
-  for (const [i, n] of order.entries()) {
-    const values = new Uint32Array(data, bytes + i * stride, stride / 4);
-    for (const lane of [0, n * width - 1]) {
-      let x = lane + 1;
-      for (let k = 0; k < 1024; k++) x = (Math.imul(x, 1664525) + ((x >>> 20) ^ 1337)) >>> 0;
-      if (values[lane] !== x) return null;
+    const pipeline = await gpu.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+    if (!active()) return null;
+    const bind = gpu.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: output } }] });
+    function dispatch(commands, n, index) {
+      const pass = commands.beginComputePass(index === undefined ? {} : { timestampWrites: {
+        querySet: queries, beginningOfPassWriteIndex: index * 2, endOfPassWriteIndex: index * 2 + 1 } });
+      pass.setPipeline(pipeline); pass.setBindGroup(0, bind); pass.dispatchWorkgroups(n); pass.end();
     }
-    if (values[n * width] !== 0 || stamps[2 * i + 1] <= stamps[2 * i]) return null;
-    us[n].push(Number(stamps[2 * i + 1] - stamps[2 * i]) / 1000);
+    const warm = gpu.createCommandEncoder();
+    dispatch(warm, largest);
+    gpu.queue.submit([warm.finish()]);
+    await gpu.queue.onSubmittedWorkDone();
+    if (!active()) return null;
+    const commands = gpu.createCommandEncoder();
+    for (const [i, n] of order.entries()) {
+      commands.clearBuffer(output);
+      dispatch(commands, n, i);
+      commands.copyBufferToBuffer(output, 0, read, bytes + i * stride, stride);
+    }
+    commands.resolveQuerySet(queries, 0, 2 * order.length, times, 0);
+    commands.copyBufferToBuffer(times, 0, read, 0, bytes);
+    gpu.queue.submit([commands.finish()]);
+    await read.mapAsync(globalThis.GPUMapMode.READ);
+    if (!active()) return null;
+    const data = read.getMappedRange(), stamps = new BigUint64Array(data, 0, 2 * order.length);
+    const us = Object.fromEntries(counts.map(n => [n, []]));
+    const expected = new Map();
+    for (const [i, n] of order.entries()) {
+      const values = new Uint32Array(data, bytes + i * stride, stride / 4);
+      for (const lane of [0, n * width - 1]) {
+        if (!expected.has(lane)) {
+          let x = lane + 1;
+          for (let k = 0; k < 1024; k++) x = (Math.imul(x, 1664525) + ((x >>> shift) ^ 1337)) >>> 0;
+          expected.set(lane, x);
+        }
+        if (values[lane] !== expected.get(lane)) return null;
+      }
+      if (values[n * width] !== 0 || stamps[2 * i + 1] <= stamps[2 * i]) return null;
+      us[n].push(Number(stamps[2 * i + 1] - stamps[2 * i]) / 1000);
+    }
+    return active() ? us : null;
+  } finally {
+    read.destroy(); output.destroy(); times.destroy(); queries.destroy();
   }
-  return us;
 }
 
 function workgroupTimes(adapter) {
   const doc = globalThis.document;
   if (!adapter?.features.has('timestamp-query') || doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
-  pendingWorkgroups ??= boundedGPUWork(adapter, doc, measureWorkgroups, 180).finally(() => { pendingWorkgroups = null; });
+  pendingWorkgroups ??= boundedGPUWork(adapter, doc, async (adapter, keepDevice, active) => {
+    const gpu = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+    return keepDevice(gpu) ? sweepWorkgroups(gpu, active, workgroupCounts, 4096) : null;
+  }, 180).finally(() => { pendingWorkgroups = null; });
   return pendingWorkgroups;
+}
+
+function gpuPressureTimes(adapter) {
+  const doc = globalThis.document;
+  if (!adapter?.features.has('timestamp-query') || !globalThis.GPUBufferUsage || !globalThis.GPUMapMode ||
+      doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
+  pendingPressure ??= boundedGPUWork(adapter, doc, async (adapter, keepDevice, active) => {
+    const gpu = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+    if (!keepDevice(gpu)) return null;
+    const trials = [];
+    for (const words of [4096, 2048, 2048, 4096]) {
+      if (!active()) return null;
+      const us = await sweepWorkgroups(gpu, active, pressureCounts, words);
+      if (!us) return null;
+      trials.push(pressureCounts.map(n => us[n]));
+    }
+    return trials;
+  }, 350).finally(() => { pendingPressure = null; });
+  return pendingPressure;
 }
 
 async function av1Support(webkit) {
@@ -740,17 +800,23 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     matches.some(({ profile }) => profile.subgroups !== false);
   const proLayout = bucket ? bucket[0] === 414 && (layoutWidth === 402 || layoutWidth === 440)
     : layoutWidth === display[0] && ((display[0] === 402 && display[1] === 874) || (display[0] === 440 && display[1] === 956));
-  const canTimeMemory = probe && iphone && proLayout && dpr === 3 && qualifiedLayout && !chip &&
+  const pressureGeometry = iphone && dpr === 3 && layoutWidth === 402 && qualifiedLayout && !chip &&
+    (bucket ? bucket[0] === 414 : width === 402 && height === 874);
+  const pressureMatches = bucket ? matches.filter(match => match.layoutMatch) : matches;
+  const canCheckPressure = pressureGeometry && pressureMatches.length > 1 && pressureMatches.every(({ name, profile, distance, mode }) =>
+    distance === 0 && mode === 'standard' && pressureProfiles.get(name) === profile.chip);
+  const canTimeMemory = (probe || signals.gpuMemoryTiming != null) && iphone && proLayout && dpr === 3 && qualifiedLayout && !chip &&
     matches.some(({ profile }) => profile.chip === 'A20 Pro');
   const videoLayout = iphone && qualifiedLayout && dpr === 3 && !chip && !conflict;
   const exact390 = videoLayout && !bucket && width === 390 && height === 844 && layoutWidth === width;
   const exact428 = videoLayout && !bucket && width === 428 && height === 926 && layoutWidth === width;
   const rounded428 = videoLayout && bucket?.[0] === 414 && layoutWidth === 428;
-  const canCheckVideo = (exact390 || exact428 || rounded428) && matches.some(m => m.profile.chip === 'A14') &&
+  const miniGeometry = videoLayout && layoutWidth === 375 && width === 375 && (bucket === seScreenBucket || height === 812);
+  const canCheckVideo = (exact390 || exact428 || rounded428 || miniGeometry) && matches.some(m => m.profile.chip === 'A14') &&
     matches.some(m => m.profile.chip === 'A15') && (signals.videoEncode ||
     (probe && globalThis.VideoEncoder && globalThis.VideoFrame));
   const canProbeMedia = iphone || (webkit && (ios ?? Number(/\bCPU (?:iPhone |iPad )?OS (\d+)/i.exec(ua)?.[1])) >= 17);
-  const graphics = probe && canProbeMedia && (probeBc || probeSubgroups || canTimeMemory || canCheckVideo) ? mobileGPU() : null;
+  const graphics = probe && canProbeMedia && (probeBc || probeSubgroups || canTimeMemory || canCheckVideo || canCheckPressure) ? mobileGPU() : null;
   const video = typeof signals.av1 === 'boolean' ? { av1: signals.av1 }
     : probe && canProbeMedia && varies('av1') ? av1Support(webkit) : null;
   // A fast cadence is evidence; 60 Hz or a slow/hidden tab says nothing about the panel.
@@ -758,7 +824,8 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     ? { frameHz: signals.refreshHz, fast: isFast(signals.refreshHz) }
     : probe && varies('fast') ? frameCadence() : null;
   const [adapter, codec, cadence] = await Promise.all([graphics, video, frames]);
-  const gpuBc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc : probeBc || canCheckVideo ? adapter?.bc ?? null : null;
+  const gpuBc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc
+    : probeBc || canCheckVideo || canTimeMemory || canCheckPressure ? adapter?.bc ?? null : null;
   const gpuSubgroups = signals.gpuSubgroups === true || (probeSubgroups && adapter?.subgroups === true);
   const av1 = codec?.av1 ?? null;
   // Prefer Metal's capability and positive frame evidence over browser playback
@@ -770,9 +837,12 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   // No WebGPU is common on older WebKit. Try one small WebGL target only
   // when the observed width still fits both pre-Apple7 and Apple7+ phones.
   const preFloatMSAA = p => p.chip === 'A13' || preASTCHDR.test(p.chip);
-  const checkFloatMSAA = possibleSEBucket && !chip && !conflict && layoutWidth === 375 && qualifiedLayout &&
-    matches.some(m => m.layoutMatch && preFloatMSAA(m.profile)) &&
-    matches.some(m => m.layoutMatch && m.profile.chip === 'A15');
+  const hasWorkgroups = signals.workgroupTimes || (probe && adapter?.hardwareAdapter?.features.has('timestamp-query'));
+  const miniVideo = miniGeometry && canCheckVideo && hasWorkgroups && gpuBc === false && !conflict;
+  const floatMatches = bucket ? matches.filter(m => m.layoutMatch) : matches;
+  const checkFloatMSAA = !chip && !conflict && layoutWidth === 375 && qualifiedLayout &&
+    ((possibleSEBucket && floatMatches.some(m => m.profile.chip === 'A15')) || miniVideo) &&
+    floatMatches.some(m => preFloatMSAA(m.profile));
   const rg32fSamples = checkFloatMSAA ? signals.webGLRender?.rg32fSamples ??
     (probe && globalThis.document?.visibilityState === 'visible' && globalThis.top === globalThis ? webGLRG32FSamples() : null) : null;
   if (rg32fSamples === 4) narrow('gpu-render-rg32f', p => !preFloatMSAA(p));
@@ -789,7 +859,9 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   const comparableRender = iphone && !chip && !conflict && dpr === 3 && qualifiedLayout &&
     (bucket || layoutWidth === display[0]) && graphicsMatches.length > 1 && graphicsMatches.every(m => m.distance === 0);
   const afterMSAA8 = graphicsMatches.filter(m => !preMSAA8.test(m.profile.chip));
-  const checkRender = comparableRender && afterMSAA8.length <= 2 && afterMSAA8.length < graphicsMatches.length &&
+  const tryPressure = canCheckPressure && !conflict && gpuBc === true &&
+    (signals.gpuWorkgroupPressure != null || (probe && adapter?.hardwareAdapter?.features.has('timestamp-query')));
+  const checkRender = comparableRender && (afterMSAA8.length <= 2 || tryPressure) && afterMSAA8.length < graphicsMatches.length &&
     afterMSAA8.some(m => knownMSAA8.test(m.profile.chip));
   const samples = checkRender ? (signals.webGLRender != null ? signals.webGLRender.samples
     : probe && globalThis.document?.visibilityState === 'visible' && globalThis.top === globalThis
@@ -815,20 +887,28 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   const cohort390 = exact390 && matches.length === models390.size &&
     matches.every(m => m.distance === 0 && m.mode === 'standard' && models390.has(m.name) &&
       m.profile.chip === (m.name === 'iPhone 12' || m.name === 'iPhone 12 Pro' ? 'A14' : 'A15'));
-  const hasWorkgroups = signals.workgroupTimes || (probe && adapter?.hardwareAdapter?.features.has('timestamp-query'));
-  if ((cohort428 || cohort390) && !conflict && gpuBc === false && hasWorkgroups) {
+  // The mini/Max overlap also fits A13 and A16. Require independent Apple7+
+  // evidence, and only interpret the joint workload against the known cohort.
+  const cohort375 = miniVideo && (gpuSubgroups || rg32fSamples === 4) &&
+    videoMatches.some(m => m.profile.chip === 'A14') && videoMatches.some(m => m.profile.chip === 'A15') &&
+    videoMatches.every(m => m.distance === 0 && videoChips375.get(m.name) === m.profile.chip);
+  if ((cohort428 || cohort390 || cohort375) && !conflict && gpuBc === false && hasWorkgroups) {
     const observation = signals.videoEncode ?? (probe ? await videoEncodeEvidence() : null);
     const encodedChip = fullVideoMatch(observation);
     if (encodedChip) {
       const step = workgroupStep(signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null));
-      const corroborated = encodedChip === 'A14' ? step === 17 : step === 21 || (cohort390 && step === 17);
+      const corroborated = encodedChip === 'A14' ? step === 17 : step === 21 || ((cohort390 || cohort375) && step === 17);
       if (corroborated) {
         workgroupBoundary = step;
         videoEncode = { avcSlices: observation.avcSlices.slice(), hevcIdr: observation.hevcIdr, hevcSlices: observation.hevcSlices.slice() };
-        narrow('video-encode', (p, name) => p.chip === encodedChip || (rounded428 && !videoModels.has(name)));
+        narrow('video-encode', (p, name) => p.chip === encodedChip || (rounded428 && !videoModels.has(name)) ||
+          (cohort375 && bucket && !videoChips375.has(name)));
         if (cohort390 && encodedChip === 'A15') {
           // Neither outcome excludes the 13 Pro.
           narrow('gpu-workgroups', (_, name) => name !== (step === 17 ? 'iPhone 14' : 'iPhone 13'));
+        } else if (cohort375 && encodedChip === 'A15') {
+          // Don't exclude a zoomed Pro Max: the timing controls used standard mode.
+          narrow('gpu-workgroups', (_, name) => name !== (step === 17 ? 'iPhone 14 Plus' : 'iPhone 13 mini'));
         } else evidence.push('gpu-workgroups');
       }
     }
@@ -837,15 +917,26 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   if (probe && exact428 && videoCohort428(matches) && matches.some(m => m.name === 'iPhone 13 Pro Max' && m.profile.fast === true)) {
     await narrowByScrolling();
   }
+  let gpuWorkgroupBoundary;
+  if (tryPressure && matches.length > 1) {
+    const trials = signals.gpuWorkgroupPressure ?? (probe ? await gpuPressureTimes(adapter?.hardwareAdapter) : null);
+    const boundary = pressureBoundary(trials);
+    const named = pressureModels.get(boundary)?.[0];
+    if (matches.some(match => match.name === named && (!bucket || match.layoutMatch))) {
+      narrow('gpu-workgroup-pressure', (_, name) => name === named);
+      gpuWorkgroupBoundary = boundary;
+    }
+  }
   let gpuMemoryTiming;
-  const timingMatches = canTimeMemory && !conflict && adapter?.bc === true
+  const timingMatches = canTimeMemory && !conflict && gpuBc === true
     ? bucket ? matches.filter(match => match.layoutMatch) : matches : [];
   // An 8× result can make a pair without resolving A20 Pro.
   if (graphicsMatches.length > 2 && timingMatches.length > 1 && timingMatches.every(({ mode, distance, profile }) =>
       mode === 'standard' && distance === 0 && proLayoutChips.has(profile.chip)) &&
       timingMatches.filter(({ profile }) => profile.chip === 'A20 Pro').length === 1) {
-    const samples = await gpuMemorySamples(adapter.hardwareAdapter);
-    if (samples) {
+    const samples = signals.gpuMemoryTiming != null ? signals.gpuMemoryTiming.samplesMs
+      : probe ? await gpuMemorySamples(adapter?.hardwareAdapter) : null;
+    if (Array.isArray(samples) && samples.length === 3 && [0, 1, 2].every(i => Number.isFinite(samples[i]))) {
       const average = samples.reduce((sum, ms) => sum + ms, 0) / samples.length;
       const min = Math.min(...samples), max = Math.max(...samples);
       const round = ms => Math.round(ms * 10) / 10;
@@ -866,14 +957,15 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null,
     ...(scroll && { scrollHz: scroll.rate }), ...((samples === 4 || samples === 8) && { webGLRender: { samples } }),
     ...(rg32fSamples === 4 && { webGLRender: { rg32fSamples } }),
-    ...(videoEncode && { videoEncode }), ...(workgroupBoundary && { workgroupBoundary }), ...(gpuMemoryTiming && { gpuMemoryTiming }), ...geometry };
+    ...(videoEncode && { videoEncode }), ...(workgroupBoundary && { workgroupBoundary }),
+    ...(gpuWorkgroupBoundary && { gpuWorkgroupBoundary }), ...(gpuMemoryTiming && { gpuMemoryTiming }), ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
   if (bucket) {
     const diagnostics = { model: null, reason: 'screen-bucket', evidence, observed };
     // The width can distinguish catalog layout modes, but not supply a screen
     // height or resolve a bucket by itself. Require separate hardware evidence.
     const corroborated = chip || evidence.some(key => ['gpu-bc', 'gpu-subgroups', 'refresh-rate',
-      'gpu-render-msaa', 'gpu-render-rg32f', 'gpu-memory-timing'].includes(key));
+      'gpu-render-msaa', 'gpu-render-rg32f', 'gpu-workgroup-pressure', 'gpu-memory-timing'].includes(key));
     if (!conflict && qualifiedLayout && corroborated) {
       // On the Duo cover the browser keeps controls beside the page, so the
       // qualified viewport is narrower than the 466px screen. This is a

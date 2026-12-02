@@ -620,6 +620,49 @@ for (const version of ['26.6.1', '27.0.1']) {
     }
   });
 }
+test('375px joint video and GPU evidence keeps the mini and zoomed Pro Max eligible', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
+  const { avcSlices, hevcSlices, groups, viewport } = captures.find(row => row.role === 'bucketed mini control, not a rule');
+  // The rounded geometry/encode/timing capture and the RG32F control were separate runs.
+  const input = { userAgent: firefoxIPhone, width: 375, height: 667, dpr: 3, layoutViewport: viewport, layoutAtUnitScale: true,
+    gpuBc: false, av1: false, webGLRender: { rg32fSamples: 4 }, workgroupTimes: groups, videoEncode: { avcSlices, hevcSlices, hevcIdr: hevcSlices[0] } };
+  const r = await identify(input);
+  assert.deepEqual(r.modelDiagnostics.candidates, ['iPhone 13 Pro Max', 'iPhone 13 mini']);
+  assert.equal(r.model, null);
+  const max = await identify({ ...input, workgroupTimes: captures.find(row => row.role === '428px joint capture').groups });
+  assert.deepEqual(max.modelDiagnostics.candidates, ['iPhone 13 Pro Max', 'iPhone 14 Plus']);
+  for (const change of [{ webGLRender: { rg32fSamples: 0 } }, { layoutAtUnitScale: false }, { gpuBc: null }, { av1: null },
+    { workgroupTimes: null }, { layoutViewport: [390, 664] },
+    { videoEncode: { ...input.videoEncode, hevcSlices: [4110,268,415,423,1940,228,435,1076] } }]) {
+    assert.ok(!(await identify({ ...input, ...change })).modelDiagnostics?.evidence.includes('video-encode'));
+  }
+});
+
+test('375px A14 encoder evidence needs positive Apple7+ hardware corroboration', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
+  const { avcSlices, hevcSlices, groups } = captures.find(row => row.role === '390px A14 control');
+  // Use the recorded A14 result with the 12 mini / zoomed 12 Pro Max geometry.
+  const input = { userAgent: chromeIPhone, width: 375, height: 812, dpr: 3, layoutViewport: [375, 640], layoutAtUnitScale: true,
+    gpuBc: false, av1: false, gpuSubgroups: true, workgroupTimes: groups, videoEncode: { avcSlices, hevcSlices, hevcIdr: hevcSlices[0] } };
+  const r = await identify(input);
+  assert.deepEqual(r.modelDiagnostics.candidates, ['iPhone 12 Pro Max', 'iPhone 12 mini']);
+  assert.equal(r.model, null);
+  assert.equal((await identify({ ...input, gpuSubgroups: undefined })).label, 'iPhone');
+});
+
+test('375px on a physical 12 mini capture stays unresolved on both Safari and Firefox without corroboration', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const userAgent = safari(17).replace('OS 17_7', 'OS 17_6_1').replace('Version/17.0', 'Version/17.6');
+  const input = { userAgent, width: 375, height: 812, dpr: 3, layoutViewport: [375, 628], layoutAtUnitScale: true,
+    astcProfile: 'hdr', av1: false, refreshHz: 60 };
+  const result = await identify(input);
+  const firefox = await identify({ ...input, userAgent: userAgent.replace('Version/17.6', 'FxiOS/141.0') });
+  assert.equal(result.label, 'iPhone');
+  assert.equal(firefox.label, 'iPhone');
+});
+
 test('a masked 14 Plus can use the 428px encoder cohort only with a corroborated, unscaled layout', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
@@ -805,6 +848,68 @@ for (const [screenWidth, screenHeight, samples, label, mean] of [
     assert.equal(observed.destroyed(), 1);
   });
 }
+
+const pressureCaptures = JSON.parse(await readFile(new URL('../tools/research/iphone-gpu-pressure.json', import.meta.url)));
+const pressureScreen = { width: 402, height: 874, dpr: 3, layoutViewport: [402, 714], layoutAtUnitScale: true, gpuBc: true };
+
+for (const { model, safari: version, os, boundary, groupsUs } of pressureCaptures) {
+  test(`paired GPU pressure measurements on a physical ${model} resolve the exact 402px model`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const userAgent = safari(18, 27).replace('18_7', os).replace('Version/27.0', `Version/${version}`);
+    for (const ua of [userAgent, chromeIPhone, firefoxIPhone]) {
+      const result = await identify({ ...pressureScreen, userAgent: ua, gpuWorkgroupPressure: groupsUs });
+      assert.equal(result.model, model);
+      assert.equal(result.modelCode, null);
+      assert.equal(result.estimate.confidence, 'low');
+      assert.equal(result.estimate.observed.gpuWorkgroupBoundary, boundary);
+    }
+  });
+}
+
+test('GPU pressure does not identify a model when the control also jumps, trials disagree or display evidence is unqualified', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const early = pressureCaptures[0].groupsUs;
+  const a19 = pressureCaptures[1].groupsUs;
+  const input = { ...pressureScreen, userAgent: firefoxIPhone, gpuWorkgroupPressure: a19 };
+  for (const change of [
+    { layoutAtUnitScale: false }, { multipleDisplays: true }, { gpuBc: null },
+    { gpuWorkgroupPressure: [a19[0], a19[0], a19[3], a19[3]] },
+    { gpuWorkgroupPressure: [early[0], a19[1], a19[2], a19[3]] },
+    { gpuWorkgroupPressure: a19.slice(0, 3) }, { gpuWorkgroupPressure: [null, a19[1], a19[2], a19[3]] },
+  ]) {
+    const result = await identify({ ...input, ...change });
+    assert.equal(result.model, null);
+  }
+  const contradicting = await identify({ ...input, userAgent: safari(18, 26).replace('18_7', '26_4'),
+    gpuWorkgroupPressure: early, webGLRender: { samples: 8 } });
+  assert.equal(contradicting.model, null);
+});
+
+test('a rounded 17 Pro screen can use GPU pressure with an independently qualified 402px viewport', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { ...pressureScreen, width: 414, height: 896, userAgent: firefoxIPhone, gpuWorkgroupPressure: pressureCaptures[2].groupsUs };
+  const device = await identify(input);
+  assert.equal(device.model, 'iPhone 17 Pro');
+  assert.deepEqual(device.estimate.observed.screen, [414, 896, 3]);
+  for (const change of [{ layoutViewport: [414, 714] }, { layoutAtUnitScale: false }, { gpuBc: null }]) {
+    assert.equal((await identify({ ...input, ...change })).model, null);
+  }
+});
+
+test('captured 18 Pro GPU timings are replayable only with a qualified matching layout and BC', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { userAgent: chromeIPhone, width: 402, height: 874, dpr: 3, layoutViewport: [402, 714], layoutAtUnitScale: true,
+    gpuBc: true, gpuMemoryTiming: { samplesMs: [11, 10, 11] } };
+  const result = await identify(input);
+  assert.equal(result.model, 'iPhone 18 Pro');
+  assert.equal(result.estimate.confidence, 'low');
+  assert.deepEqual(result.estimate.observed.gpuMemoryTiming, { samplesMs: [11, 10, 11], averageMs: 10.7 });
+  for (const change of [{ gpuBc: null }, { layoutAtUnitScale: false }, { multipleDisplays: true },
+    { gpuMemoryTiming: { samplesMs: [16, 15, 15], averageMs: 10 } }, { gpuMemoryTiming: { samplesMs: [11, 11] } },
+    { gpuMemoryTiming: { samplesMs: [11, NaN, 11] } }]) {
+    assert.equal((await identify({ ...input, ...change })).model, null);
+  }
+});
 
 test('a fallback adapter never runs GPU memory timing', async t => {
   const observed = gpuMemoryBrowser(t, [11, 11, 11], { fallback: true });

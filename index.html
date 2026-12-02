@@ -104,7 +104,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
       document.getElementById('lookup-form').parentNode.style.display = 'none';
     };
     var script = document.createElement('script');
-    script.src = './iphone-classic.js?v=3.4.0-preview.13';
+    script.src = './iphone-classic.js?v=3.4.0-preview.14';
     document.getElementsByTagName('head')[0].appendChild(script);
   }());
 </script>
@@ -112,11 +112,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.13",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.13",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.13",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.13",
-    "./signals.js": "./signals.js?v=3.4.0-preview.13"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.14",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.14",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.14",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.14",
+    "./signals.js": "./signals.js?v=3.4.0-preview.14"
   }
 }
 </script>
@@ -159,7 +159,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence',
     'gpu-render-msaa': 'Verified 8× color rendering', 'gpu-render-rg32f': 'Verified 4× float color buffer',
     'video-encode': 'Synthetic AVC and HEVC output',
-    'gpu-workgroups': 'GPU workgroup timing step',
+    'gpu-workgroups': 'GPU workgroup timing step', 'gpu-workgroup-pressure': 'GPU shared-memory timing step',
     'scroll-cadence': 'Fast native scroll updates', 'gpu-memory-timing': 'Fast GPU memory timing' };
 
   function signal(name, value) {
@@ -214,7 +214,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
       observed.astcProfile && `ASTC: ${observed.astcProfile.toUpperCase()}`,
       observed.webGLRender?.samples && `${observed.webGLRender.samples}× MSAA verified`,
        observed.webGLRender?.rg32fSamples && `${observed.webGLRender.rg32fSamples}× RG32F verified`,
-      observed.workgroupBoundary && `Step at ${observed.workgroupBoundary} workgroups`,
+       observed.workgroupBoundary && `Step at ${observed.workgroupBoundary} workgroups`,
+       observed.gpuWorkgroupBoundary && `Shared-memory step at ${observed.gpuWorkgroupBoundary} workgroups`,
       observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip, observed.legacyGpu].filter(Boolean).join(' · ') : computerGpu);
     signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);
     const gpuTiming = observed?.gpuMemoryTiming;

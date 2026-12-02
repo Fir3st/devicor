@@ -224,6 +224,54 @@ if (family === 'iPhone') {
     if (kind !== 'exact' && kind !== 'pair') wrong.push({ model, scenario: 'joint replay', safari, label: result.label });
     if (gate === '--require-single' && kind === 'pair' && !failures.some(f => f.model === model)) failures.push({ model, scenario: 'joint replay', input, label: result.label, kind });
   }
+
+  console.log('\n## Follow-up on the nine models without a synthetic shortlist\n');
+  console.log('The 13, 14 and 14 Plus already have successful recorded joint replays above. The following cases do not count toward the fixed synthetic matrix.\n');
+  const phoneUA = os => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1`;
+  const joint = capture => ({ workgroupTimes: capture.groups,
+    videoEncode: { avcSlices: capture.avcSlices, hevcSlices: capture.hevcSlices, hevcIdr: capture.hevcSlices[0] } });
+  const mini = captures.find(row => row.role === 'bucketed mini control, not a rule');
+  const miniLive = captures.find(row => row.role === 'same-session 375px joint capture');
+  const a14 = captures.find(row => row.role === '390px A14 control');
+  const pro = { width: 402, height: 874, dpr: 3, layoutViewport: [402, 714], layoutAtUnitScale: true };
+  const cases = [
+    ['iPhone 11 Pro', 'shared 375 px mode without a distinctive signal (modeled baseline)',
+      { userAgent: phoneUA('18_7'), width: 375, height: 812, dpr: 3, av1: false, gpuBc: false }, 'iPhone'],
+    ['iPhone 12 mini', 'separate A14 control projected to 375 px with modeled Apple7 corroboration',
+      { userAgent: phoneUA('18_7'), width: 375, height: 812, dpr: 3, layoutViewport: [375, 640], layoutAtUnitScale: true,
+        av1: false, gpuBc: false, gpuSubgroups: true, ...joint(a14) }, 'iPhone 12 Pro Max / iPhone 12 mini'],
+    ['iPhone 13 mini', 'rounded 375 px codec/timing capture combined with separate 4× RG32F control and AV1 absent',
+      { userAgent: phoneUA('18_7'), width: mini.screen[0], height: mini.screen[1], dpr: mini.screen[2], layoutViewport: mini.viewport,
+        layoutAtUnitScale: true, gpuBc: false, av1: false, webGLRender: { rg32fSamples: 4 }, ...joint(mini) }, 'iPhone 13 Pro Max / iPhone 13 mini'],
+    ['iPhone 13 mini', 'same physical Safari 27.0.1 session: native geometry, full codecs, step 17 and verified 4× RG32F',
+      { userAgent: phoneUA('18_7').replace('Version/27.0', 'Version/27.0.1'), width: miniLive.screen[0], height: miniLive.screen[1],
+        dpr: miniLive.screen[2], layoutViewport: miniLive.viewport, layoutAtUnitScale: true, gpuBc: miniLive.gpuBc,
+        av1: miniLive.av1, webGLRender: miniLive.webGLRender, ...joint(miniLive) }, 'iPhone 13 Pro Max / iPhone 13 mini'],
+    ...['iPhone 17', 'iPhone 17 Pro'].flatMap(model => [
+      [model, 'verified 8× and a modeled explicit iOS 26.4 token',
+        { ...pro, userAgent: phoneUA('26_4'), webGLRender: { samples: 8 } }, 'iPhone 17 / iPhone 17 Pro'],
+      [model, 'same GPU operation and frozen iOS token',
+        { ...pro, userAgent: phoneUA('18_7'), webGLRender: { samples: 8 } }, 'iPhone'],
+    ]),
+    ['iPhone 18 Pro', 'recorded 11/10/11 ms workload with qualified layout and positive BC',
+      { ...pro, userAgent: phoneUA('18_7'), gpuBc: true, gpuMemoryTiming: { samplesMs: [11, 10, 11] } }, 'iPhone 18 Pro'],
+  ];
+  for (const [model, scenario, input, expected] of cases) {
+    const result = await replay(input);
+    console.log(`- ${model} — ${scenario}: ${result.label}`);
+    if (result.label !== expected || grade(result, model) === 'wrong') wrong.push({ model, scenario, expected, label: result.label });
+  }
+
+  console.log('\n## Captured 402 px GPU pressure replays\n');
+  const pressure = JSON.parse(readFileSync(new URL('./iphone-gpu-pressure.json', import.meta.url), 'utf8'));
+  for (const { model, safari, os, groupsUs, boundary } of pressure) {
+    const userAgent = phoneUA(os).replace('Version/27.0', `Version/${safari}`);
+    const result = await replay({ ...pro, userAgent, gpuBc: true, gpuWorkgroupPressure: groupsUs });
+    console.log(`- ${model}, Safari ${safari}, observed step ${boundary}: ${result.label}`);
+    if (grade(result, model) !== 'exact' || result.estimate?.observed.gpuWorkgroupBoundary !== boundary) {
+      wrong.push({ model, scenario: '402 px pressure replay', boundary, label: result.label });
+    }
+  }
 }
 console.log('\n## Latest modeled iOS, standard mode and 60 fps\n\n| Device | Modeled iOS | Screen | Estimated model or pair |\n| --- | --- | --- | --- |');
 for (const row of latestStandard) console.log(`| ${row.join(' | ')} |`);

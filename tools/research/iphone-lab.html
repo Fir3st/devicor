@@ -25,6 +25,7 @@
     <button id="capabilities" type="button">Measure capabilities</button>
     <button id="graphics-work" type="button">Run graphics workloads</button>
     <button id="group-sweep" type="button">Measure GPU parallelism</button>
+    <button id="memory-pressure" type="button">Compare GPU shared-memory pressure</button>
     <button id="encoder-work" type="button">Compare synthetic video encodes</button>
   </section>
   <section>
@@ -313,14 +314,14 @@
 
   // Measure the shape of the workgroup-count curve, not absolute shader speed.
   // A workgroup is not a GPU core; validation against known GPU bins is essential.
-  async function groupSweep() {
+  async function groupSweep(words = 4096, groups = [1, 8, 12, 15, 16, 17, 19, 20, 21, 24, 32, 40]) {
     if (document.hidden || !navigator.gpu) return { skipped: 'No visible WebGPU context' };
     const adapter = await bounded(() => navigator.gpu.requestAdapter(), 300);
     if (adapter?.info?.vendor !== 'apple' || adapter.info.isFallbackAdapter || adapter.isFallbackAdapter ||
         !adapter.features?.has('timestamp-query')) return { skipped: 'No timed Apple adapter' };
-    const groups = [1, 8, 12, 15, 16, 17, 19, 20, 21, 24, 32, 40];
     const order = [...groups, ...groups.slice().reverse(), ...groups];
-    const loops = 1024, width = 64, words = 4096, stride = 40 * width * 4;
+    const loops = 1024, width = 64, stride = groups[groups.length - 1] * width * 4;
+    const shift = 32 - Math.log2(words);
     let device, stopped = false;
     try {
       return await bounded(async () => {
@@ -340,7 +341,7 @@
             for (var j = lane; j < ${words}u; j += ${width}u) { table[j] = j ^ id.y ^ 1337u; }
             workgroupBarrier();
             var x = id.x + 1u;
-            for (var k = 0u; k < ${loops}u; k++) { x = x * 1664525u + table[x >> 20u]; }
+             for (var k = 0u; k < ${loops}u; k++) { x = x * 1664525u + table[x >> ${shift}u]; }
             out[id.x] = x;
           }` });
         const pipeline = await gpu.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
@@ -375,7 +376,7 @@
           for (const lane of [0, n * width - 1]) {
             if (!expected.has(lane)) {
               let x = lane + 1;
-              for (let k = 0; k < loops; k++) x = (Math.imul(x, 1664525) + ((x >>> 20) ^ 1337)) >>> 0;
+               for (let k = 0; k < loops; k++) x = (Math.imul(x, 1664525) + ((x >>> shift) ^ 1337)) >>> 0;
               expected.set(lane, x);
             }
             if (values[lane] !== expected.get(lane)) return { skipped: 'Incorrect readback' };
@@ -388,6 +389,19 @@
         return { unit: 'microseconds', groups: us };
       }, 1200);
     } finally { stopped = true; device?.destroy(); }
+  }
+
+  // Change on-chip storage pressure, not the number of main-loop operations.
+  // Reverse the order in the second pair to make warm-up effects visible.
+  async function compareSharedMemoryPressure() {
+    const groups = [16, 24, 28, 32, 36, 40, 44, 48, 56, 64];
+    const trials = [];
+    for (const kib of [16, 8, 8, 16]) {
+      const observation = await groupSweep(kib * 256, groups);
+      trials.push({ kib, ...observation });
+      if (!observation?.groups) break;
+    }
+    return trials;
   }
 
   async function encoderWork() {
@@ -567,6 +581,7 @@
   }));
   document.querySelector('#graphics-work').addEventListener('click', () => run('graphicsWork', 'Running synthetic graphics workloads…', graphicsWork));
   document.querySelector('#group-sweep').addEventListener('click', () => run('groupSweep', 'Measuring workgroup counts…', groupSweep));
+  document.querySelector('#memory-pressure').addEventListener('click', () => run('memoryPressure', 'Comparing shared-memory pressure…', compareSharedMemoryPressure));
   document.querySelector('#encoder-work').addEventListener('click', () => run('encoderWork', 'Encoding synthetic frames…', encoderWork));
   document.querySelector('#auto-scroll').addEventListener('click', () => run('automaticScroll', 'Measuring… do not touch the scroll box.', () => {
     if (reducedMotion.matches) return { skipped: 'prefers-reduced-motion' };
