@@ -23,6 +23,9 @@
     <h2>1. Hardware capabilities</h2>
     <p>Open in Safari over HTTPS on a real phone. Keep the tab visible and leave settings unchanged for the first run.</p>
     <button id="capabilities" type="button">Measure capabilities</button>
+    <button id="graphics-work" type="button">Run graphics workloads</button>
+    <button id="group-sweep" type="button">Measure GPU parallelism</button>
+    <button id="encoder-work" type="button">Compare synthetic video encodes</button>
   </section>
   <section>
     <h2>2. Display cadence</h2>
@@ -84,12 +87,382 @@
       if (!gl) return null;
       const debug = gl.getExtension('WEBGL_debug_renderer_info');
       return { renderer: gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER),
-        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE), extensions: gl.getSupportedExtensions() };
+        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE), extensions: gl.getSupportedExtensions(),
+        astcProfiles: gl.getExtension('WEBGL_compressed_texture_astc')?.getSupportedProfiles?.() ?? null };
     } catch (error) {
       return { error: error.name };
     } finally {
       try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* Context already lost. */ }
     }
+  }
+
+  // Research only. Compare two operations at the same target size instead
+  // of treating an absolute GPU benchmark score as a chip identifier.
+  async function graphicsWork() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const gl = canvas.getContext('webgl2', { antialias: false, failIfMajorPerformanceCaveat: true });
+    if (!gl) return { skipped: 'No WebGL 2' };
+    const deadline = performance.now() + 1800;
+    const renderer = gl.getExtension('WEBGL_debug_renderer_info');
+    const report = { renderer: renderer && gl.getParameter(renderer.UNMASKED_RENDERER_WEBGL), formats: {}, rounds: [] };
+    function renderbuffer(format) {
+      const counts = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES);
+      if (!counts || gl.getError() !== gl.NO_ERROR) return null;
+      const advertised = Array.from(counts);
+      const samples = advertised[0] ?? 0;
+      const frame = gl.createFramebuffer(), color = gl.createRenderbuffer();
+      if (!frame || !color) return null;
+      try {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, 2, 2);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        if (complete) gl.clearBufferfv(gl.COLOR, 0, [0.25, 0.5, 0.75, 1]);
+        return { advertised, complete, allocated: gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES),
+          error: gl.getError() };
+      } finally {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteRenderbuffer(color);
+        gl.deleteFramebuffer(frame);
+      }
+    }
+    function compile(type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error('Shader compilation failed');
+      return shader;
+    }
+    function program(mode, vertex) {
+      const type = mode === 'fp32' ? 'vec4' : 'uvec4';
+      const seed = mode === 'fp32' ? 'gl_FragCoord.xyxy / 1024.0' : 'uvec4(gl_FragCoord.xyxy)';
+      const result = mode === 'fp32' ? 'fract(value)' : 'vec4(value & 255u) / 255.0';
+      const fragment = compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        precision highp int;
+        uniform ${type} a;
+        uniform ${type} b;
+        uniform int steps;
+        out vec4 color;
+        void main() {
+          ${type} value = ${seed};
+          for (int i = 0; i < steps; i++) value = value * a + b;
+          color = ${result};
+        }`);
+      const handle = gl.createProgram();
+      gl.attachShader(handle, vertex);
+      gl.attachShader(handle, fragment);
+      gl.linkProgram(handle);
+      if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) throw Error('Shader link failed');
+      gl.useProgram(handle);
+      const a = gl.getUniformLocation(handle, 'a'), b = gl.getUniformLocation(handle, 'b');
+      if (mode === 'fp32') {
+        gl.uniform4f(a, 1, 1, 1, 1);
+        gl.uniform4f(b, 1 / 8192, 2 / 8192, 3 / 8192, 4 / 8192);
+      } else {
+        gl.uniform4ui(a, 1664525, 22695477, 134775813, 1140671485);
+        gl.uniform4ui(b, 1013904223, 1, 1, 12820163);
+      }
+      return { handle, steps: gl.getUniformLocation(handle, 'steps') };
+    }
+    const pixels = new Uint8Array(4);
+    const iterations = 768;
+    function measure(compiled, steps) {
+      gl.useProgram(compiled.handle);
+      gl.uniform1i(compiled.steps, steps);
+      const start = performance.now();
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (gl.getError() !== gl.NO_ERROR) throw Error('GPU readback failed');
+      return { ms: performance.now() - start, pixel: Array.from(pixels) };
+    }
+    function expected(mode, steps) {
+      if (mode === 'fp32') return [1, 2, 3, 4].map(n => Math.round((0.5 / 1024 + steps * n / 8192) * 255));
+      return [[1664525, 1013904223], [22695477, 1], [134775813, 1], [1140671485, 12820163]].map(([a, b]) => {
+        let value = 0;
+        for (let i = 0; i < steps; i++) value = (Math.imul(value, a) + b) >>> 0;
+        return value & 255;
+      });
+    }
+    try {
+      report.formats.rgba8 = renderbuffer(gl.RGBA8);
+      if (gl.getExtension('EXT_color_buffer_float')) report.formats.rg32f = renderbuffer(gl.RG32F);
+      const vertex = compile(gl.VERTEX_SHADER, `#version 300 es
+        void main() {
+          vec2 xy = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+          gl_Position = vec4(xy * 2.0 - 1.0, 0, 1);
+        }`);
+      gl.disable(gl.DITHER);
+      const modes = ['fp32', 'u32'];
+      const programs = Object.fromEntries(modes.map(mode => [mode, program(mode, vertex)]));
+      for (const mode of modes) measure(programs[mode], iterations); // Cold pipeline and first draw.
+      for (let i = 0; i < 5; i++) {
+        if (document.hidden || performance.now() > deadline) break;
+        const pair = {};
+        for (const mode of i % 2 === 0 ? modes : [...modes].reverse()) {
+          const baseline = measure(programs[mode], 0);
+          const work = measure(programs[mode], iterations);
+          pair[mode] = { baselineMs: baseline.ms, workMs: work.ms,
+            verified: [[baseline, 0], [work, iterations]].every(([sample, steps]) =>
+              expected(mode, steps).every((value, j) => Math.abs(sample.pixel[j] - value) <= (mode === 'fp32' ? 1 : 0))) };
+        }
+        report.rounds.push(pair);
+        // Give the page a turn between rounds without changing its settings.
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      report.precision = await precisionWork();
+      return report;
+    } finally { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  }
+
+  // Apple's A15 talk documents more FP32 units per core. Compare FP32 to
+  // FP16 on the same adapter; never compare a phone's wall time to a fixed cutoff.
+  async function precisionWork() {
+    if (!navigator.gpu || document.hidden) return null;
+    const adapter = await bounded(() => navigator.gpu.requestAdapter(), 300);
+    const features = ['shader-f16', 'timestamp-query'];
+    if (!features.every(feature => adapter?.features?.has(feature))) return null;
+    let device, finished = false;
+    try {
+      return await bounded(async () => {
+        const gpu = await adapter.requestDevice({ requiredFeatures: features });
+        if (finished) { gpu.destroy(); return null; }
+        device = gpu;
+        const usage = GPUBufferUsage;
+        const lanes = 4096, side = 4, iterations = 4095;
+        const types = ['f16', 'f32'];
+        const pairCount = 5, queryCount = pairCount * types.length * 2;
+        const queries = gpu.createQuerySet({ type: 'timestamp', count: queryCount });
+        const resolved = gpu.createBuffer({ size: queryCount * 8, usage: usage.QUERY_RESOLVE | usage.COPY_SRC });
+        const output = gpu.createBuffer({ size: lanes * side * 4, usage: usage.STORAGE | usage.COPY_SRC });
+        const readback = gpu.createBuffer({ size: queryCount * 8 + 4 * side * 4, usage: usage.MAP_READ | usage.COPY_DST });
+        const params = gpu.createBuffer({ size: 16, usage: usage.UNIFORM | usage.COPY_DST });
+        // Uniform values keep compilation from replacing the recurrence. The
+        // alternating exact binary values avoid saturation and unstable rounding.
+        gpu.queue.writeBuffer(params, 0, new Float32Array([-1, 0.125, 0, 0]));
+        const programs = {};
+        for (const type of types) {
+          const module = gpu.createShaderModule({ code: `
+            ${type === 'f16' ? 'enable f16;' : ''}
+            @group(0) @binding(0) var<uniform> args: vec4f;
+            @group(0) @binding(1) var<storage, read_write> out: array<vec4f>;
+            @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+              let a = vec4<${type}>(${type}(args.x));
+              let b = vec4<${type}>(${type}(args.y));
+              let seed = vec4<${type}>(${type}(id.x % 16u) / 32.0) + vec4<${type}>(0, 0.03125, 0.0625, 0.09375);
+              var v = seed;
+              for (var i = 0u; i < ${iterations}u; i++) { v = fma(a, v, b); }
+              out[id.x] = vec4f(v);
+            }` });
+          const pipeline = await gpu.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+          if (finished || document.hidden) return null;
+          const bind = gpu.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+            { binding: 0, resource: { buffer: params } }, { binding: 1, resource: { buffer: output } },
+          ] });
+          programs[type] = { pipeline, bind };
+        }
+        const run = gpu.createCommandEncoder();
+        function dispatch(commands, type, index) {
+          const timestampWrites = index == null ? undefined : {
+            querySet: queries, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1,
+          };
+          const phase = commands.beginComputePass({ timestampWrites });
+          phase.setPipeline(programs[type].pipeline);
+          phase.setBindGroup(0, programs[type].bind);
+          phase.dispatchWorkgroups(lanes / 64);
+          phase.end();
+        }
+        for (const type of types) dispatch(run, type, null);
+        gpu.queue.submit([run.finish()]);
+        await gpu.queue.onSubmittedWorkDone();
+        if (finished || document.hidden) return null;
+        const batch = gpu.createCommandEncoder();
+        const order = [];
+        for (let i = 0; i < pairCount; i++) {
+          for (const type of i % 2 === 0 ? types : [...types].reverse()) {
+            dispatch(batch, type, order.length * 2);
+            order.push(type);
+          }
+        }
+        batch.resolveQuerySet(queries, 0, queryCount, resolved, 0);
+        batch.copyBufferToBuffer(resolved, 0, readback, 0, queryCount * 8);
+        // Read two lanes after independent dispatches of each shader to verify
+        // both precision paths, including the last workgroup.
+        for (const [i, type] of types.entries()) {
+          dispatch(batch, type, null);
+          const start = queryCount * 8 + i * side * 4 * 2;
+          batch.copyBufferToBuffer(output, 0, readback, start, side * 4);
+          batch.copyBufferToBuffer(output, (lanes - 1) * side * 4, readback, start + side * 4, side * 4);
+        }
+        gpu.queue.submit([batch.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        if (finished || document.hidden) return null;
+        const data = readback.getMappedRange();
+        const times = new BigUint64Array(data, 0, queryCount);
+        const result = { f16: [], f32: [] };
+        for (const [i, type] of order.entries()) result[type].push(Number(times[2 * i + 1] - times[2 * i]) / 1e6);
+        const check = new Float32Array(data, queryCount * 8);
+        const verified = check.every((value, i) => value === 0.125 - ((i % 8 >= 4 ? 15 : 0) + i % 4) / 32);
+        readback.unmap();
+        return { ...result, verified };
+      }, 1100);
+    } finally { finished = true; device?.destroy(); }
+  }
+
+  // Measure the shape of the workgroup-count curve, not absolute shader speed.
+  // A workgroup is not a GPU core; validation against known GPU bins is essential.
+  async function groupSweep() {
+    if (document.hidden || !navigator.gpu) return { skipped: 'No visible WebGPU context' };
+    const adapter = await bounded(() => navigator.gpu.requestAdapter(), 300);
+    if (adapter?.info?.vendor !== 'apple' || adapter.info.isFallbackAdapter || adapter.isFallbackAdapter ||
+        !adapter.features?.has('timestamp-query')) return { skipped: 'No timed Apple adapter' };
+    const groups = [1, 8, 12, 15, 16, 17, 19, 20, 21, 24, 32, 40];
+    const order = [...groups, ...groups.slice().reverse(), ...groups];
+    const loops = 1024, width = 64, words = 4096, stride = 40 * width * 4;
+    let device, stopped = false;
+    try {
+      return await bounded(async () => {
+        const gpu = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+        if (stopped) { gpu.destroy(); return null; }
+        device = gpu;
+        const size = order.length * 16;
+        const queries = gpu.createQuerySet({ type: 'timestamp', count: order.length * 2 });
+        const result = gpu.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+        const output = gpu.createBuffer({ size: stride, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+        const read = gpu.createBuffer({ size: size + stride * order.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const module = gpu.createShaderModule({ code: `
+          var<workgroup> table: array<u32, ${words}>;
+          @group(0) @binding(0) var<storage, read_write> out: array<u32>;
+          @compute @workgroup_size(${width}) fn main(@builtin(local_invocation_index) lane: u32,
+              @builtin(global_invocation_id) id: vec3u) {
+            for (var j = lane; j < ${words}u; j += ${width}u) { table[j] = j ^ id.y ^ 1337u; }
+            workgroupBarrier();
+            var x = id.x + 1u;
+            for (var k = 0u; k < ${loops}u; k++) { x = x * 1664525u + table[x >> 20u]; }
+            out[id.x] = x;
+          }` });
+        const pipeline = await gpu.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+        if (stopped || document.hidden) return null;
+        const bind = gpu.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: output } }] });
+        function dispatch(commands, n, index) {
+          const phase = commands.beginComputePass(index === undefined ? {} : { timestampWrites: { querySet: queries,
+            beginningOfPassWriteIndex: index * 2, endOfPassWriteIndex: index * 2 + 1 } });
+          phase.setPipeline(pipeline); phase.setBindGroup(0, bind); phase.dispatchWorkgroups(n); phase.end();
+        }
+        const warm = gpu.createCommandEncoder();
+        dispatch(warm, groups[groups.length - 1]);
+        gpu.queue.submit([warm.finish()]);
+        await gpu.queue.onSubmittedWorkDone();
+        if (stopped || document.hidden) return null;
+        const commands = gpu.createCommandEncoder();
+        for (const [i, n] of order.entries()) {
+          commands.clearBuffer(output);
+          dispatch(commands, n, i);
+          commands.copyBufferToBuffer(output, 0, read, size + i * stride, stride);
+        }
+        commands.resolveQuerySet(queries, 0, order.length * 2, result, 0);
+        commands.copyBufferToBuffer(result, 0, read, 0, size);
+        gpu.queue.submit([commands.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        if (stopped || document.hidden) return null;
+        const data = read.getMappedRange(), times = new BigUint64Array(data, 0, order.length * 2);
+        const us = Object.fromEntries(groups.map(n => [n, []]));
+        const expected = new Map();
+        for (const [i, n] of order.entries()) {
+          const values = new Uint32Array(data, size + stride * i, stride / 4);
+          for (const lane of [0, n * width - 1]) {
+            if (!expected.has(lane)) {
+              let x = lane + 1;
+              for (let k = 0; k < loops; k++) x = (Math.imul(x, 1664525) + ((x >>> 20) ^ 1337)) >>> 0;
+              expected.set(lane, x);
+            }
+            if (values[lane] !== expected.get(lane)) return { skipped: 'Incorrect readback' };
+          }
+          if (n * width < values.length && values[n * width] !== 0) return { skipped: 'Invalid workgroup extent' };
+          const t = Number(times[2 * i + 1] - times[2 * i]) / 1000;
+          if (!(t > 0)) return { skipped: 'Unavailable timestamps' };
+          us[n].push(t);
+        }
+        return { unit: 'microseconds', groups: us };
+      }, 1200);
+    } finally { stopped = true; device?.destroy(); }
+  }
+
+  async function encoderWork() {
+    if (!globalThis.VideoEncoder || !globalThis.VideoFrame) return { skipped: 'No WebCodecs encoder' };
+    const width = 128, height = 96, frameCount = 8;
+    let activeEncoder;
+    const rows = [];
+
+    function accessUnit(bytes, lengthBytes, hevc) {
+      // AVC/HEVC decoder configuration records specify NAL length width
+      // (avcC byte 4, hvcC byte 21). Omit optional supplemental metadata.
+      if (lengthBytes !== 1 && lengthBytes !== 2 && lengthBytes !== 4) return null;
+      const units = [];
+      for (let offset = 0; offset < bytes.length;) {
+        if (offset + lengthBytes >= bytes.length) return null;
+        let length = 0;
+        for (let i = 0; i < lengthBytes; i++) length = length * 256 + bytes[offset++];
+        if (length < (hevc ? 2 : 1) || offset + length > bytes.length) return null;
+        const type = hevc ? (bytes[offset] >> 1) & 63 : bytes[offset] & 31;
+        if (!(hevc ? type === 39 || type === 40 : type === 6)) units.push([type, length]);
+        offset += length;
+      }
+      return units;
+    }
+
+    for (const [codec, hevc] of [['avc1.42001e', false], ['hvc1.1.6.L93.B0', true]]) {
+      for (const latencyMode of ['realtime', 'quality']) {
+        if (document.hidden) return { rows, interrupted: 'Tab hidden' };
+        let failure;
+        const result = await bounded(async () => {
+          const frames = new Map();
+          let header;
+          const encoder = activeEncoder = new VideoEncoder({
+            output(chunk, metadata) {
+              const description = metadata?.decoderConfig?.description;
+              if (description) header = new Uint8Array(description);
+              const bytes = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(bytes);
+              frames.set(chunk.timestamp, { key: chunk.type === 'key', bytes });
+            },
+            error(error) { failure = error.name; },
+          });
+          encoder.configure({ codec, width, height, bitrate: 350_000, framerate: 30, latencyMode,
+            hardwareAcceleration: 'prefer-hardware', ...(hevc ? { hevc: { format: 'hevc' } } : { avc: { format: 'avc' } }) });
+          const input = new Uint8Array(width * height * 3 / 2).fill(128);
+          const timestamps = [];
+          for (let i = 0; i < frameCount; i++) {
+            for (let y = 0; y < height; y++) {
+              for (let x = 0; x < width; x++) input[y * width + x] = 16 + ((((x + 3 * i) ^ y) * 13) % 220);
+            }
+            const timestamp = Math.round(i * 1e6 / 30);
+            timestamps.push(timestamp);
+            const frame = new VideoFrame(input, { format: 'I420', codedWidth: width, codedHeight: height, timestamp });
+            try { encoder.encode(frame, { keyFrame: i === 0 }); } finally { frame.close(); }
+          }
+          await encoder.flush();
+          const lengthOffset = hevc ? 21 : 4;
+          if (header?.[0] !== 1 || header.length <= lengthOffset || frames.size !== frameCount || !frames.get(0)?.key) {
+            return { error: 'incomplete encode or configuration record' };
+          }
+          const lengthBytes = (header[lengthOffset] & 3) + 1;
+          const units = timestamps.map(t => {
+            const frame = frames.get(t);
+            return frame && accessUnit(frame.bytes, lengthBytes, hevc);
+          });
+          if (units.some(value => !value?.length)) return { error: 'invalid encoded access unit' };
+          return { profileFields: Array.from(header.slice(1, hevc ? 13 : 4)), lengthBytes, units };
+        });
+        if (activeEncoder?.state !== 'closed') activeEncoder?.close();
+        activeEncoder = null;
+        rows.push({ codec, latencyMode, ...result, ...(failure && { encoderError: failure }) });
+        if (result?.error === 'timeout') return { rows };
+      }
+    }
+    return { rows };
   }
 
   // Change one AV1 parameter at a time where possible. Level indices 16–18
@@ -179,24 +552,28 @@
     }
   }
 
-  controls[0].addEventListener('click', () => run('capabilities', 'Measuring… keep this tab visible.', async () => {
+  document.querySelector('#capabilities').addEventListener('click', () => run('capabilities', 'Measuring… keep this tab visible.', async () => {
     const idle = await cadence('idle');
     const [gpu, codecs] = await Promise.all([gpuInfo(), codecInfo()]);
     return {
       secureContext: isSecureContext,
       safariVersion: /\bVersion\/([\d.]+)/.exec(navigator.userAgent)?.[1] ?? null,
       screen: [screen.width, screen.height, devicePixelRatio],
+      gamut: { srgb: matchMedia('(color-gamut: srgb)').matches, p3: matchMedia('(color-gamut: p3)').matches },
       layoutViewport: [innerWidth, innerHeight], visualViewportScale: globalThis.visualViewport?.scale ?? null,
       nominalFrameRate: document.timeline?.maximumFrameRate ?? null,
       idle, gpu, webgl: webGLInfo(), codecs,
     };
   }));
-  controls[1].addEventListener('click', () => run('automaticScroll', 'Measuring… do not touch the scroll box.', () => {
+  document.querySelector('#graphics-work').addEventListener('click', () => run('graphicsWork', 'Running synthetic graphics workloads…', graphicsWork));
+  document.querySelector('#group-sweep').addEventListener('click', () => run('groupSweep', 'Measuring workgroup counts…', groupSweep));
+  document.querySelector('#encoder-work').addEventListener('click', () => run('encoderWork', 'Encoding synthetic frames…', encoderWork));
+  document.querySelector('#auto-scroll').addEventListener('click', () => run('automaticScroll', 'Measuring… do not touch the scroll box.', () => {
     if (reducedMotion.matches) return { skipped: 'prefers-reduced-motion' };
     scroller.scrollTop = 0;
     return cadence('automatic');
   }));
-  controls[2].addEventListener('click', () => run('swipe', 'Swipe now, inside the scroll box.', () => {
+  document.querySelector('#swipe').addEventListener('click', () => run('swipe', 'Swipe now, inside the scroll box.', () => {
     scroller.scrollTop = 0;
     return cadence('swipe');
   }));

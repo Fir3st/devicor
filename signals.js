@@ -1,8 +1,11 @@
 const machine = /^(?:iPhone|iPad|iPod|Mac(?:Book(?:Pro|Air)?|mini|Pro|Studio)?|iMac(?:Pro)?|AppleTV|Watch|RealityDevice)\d+,\d+$/i;
 
 export function safariVersion(ua) {
+  // iOS/iPadOS 15.7 shipped this specific punctuation typo. Keep the
+  // original UA for diagnostics and don't normalize arbitrary commas.
+  const normalized = ua.replace(' Version/15.6,2 ', ' Version/15.6.2 ');
   // A Safari compatibility token alone does not make another browser Safari.
-  const version = /AppleWebKit\/[\d.]+ \(KHTML, like Gecko\) Version\/(\d{1,2})(?:\.(\d{1,2})(?:\.\d+)*)?(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(ua);
+  const version = /AppleWebKit\/[\d.]+\+? \(KHTML, like Gecko\) Version\/(\d{1,2})(?:\.(\d{1,2})(?:\.\d+)*)?(?: Mobile\/\w+)? Safari\/[\d.]+\s*$/i.exec(normalized);
   return version ? { major: +version[1], minor: version[2] === undefined ? null : +version[2] } : null;
 }
 const appleNumber = /^A\d{4}$/i;

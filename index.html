@@ -62,6 +62,7 @@
         <dt hidden>GPU memory timing</dt><dd id="gpu-timing" hidden></dd>
         <dt hidden>Color gamut</dt><dd id="gamut" hidden></dd>
         <dt hidden>AV1 video</dt><dd id="codec" hidden></dd>
+        <dt hidden>Video encoding</dt><dd id="video-encode" hidden></dd>
         <dt hidden>Frame cadence</dt><dd id="cadence" hidden></dd>
         <dt hidden>Catalog</dt><dd id="catalog" hidden></dd>
         <dt>User agent</dt><dd id="ua"></dd>
@@ -85,15 +86,37 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     <p id="lookup" role="status" aria-live="polite"></p>
   </details>
 </main>
+<script>
+  // iOS 10–12 may recognize module scripts without being able to parse this demo.
+  (function () {
+    var ua = navigator.userAgent;
+    if (!/\(iPhone;/.test(ua) || !/\bVersion\/(?:[1-9]|1[0-2])\./.test(ua) ||
+        !/\bCPU (?:iPhone OS (?:[1-9]|1[0-2])(?:[_ ]|$)|like Mac OS X)/.test(ua)) return;
+    window.devicorShowClassic = function (device) {
+      if (!device) return;
+      function text(id, value) { document.getElementById(id).textContent = value; }
+      text('label', device.label);
+      text('form-factor', 'Phone');
+      text('meta', device.model ? 'Model estimated · low confidence' : '');
+      text('source', 'iPhone firmware and display mode' + (device.gpuRenderer ? ' · ' + device.gpuRenderer : ''));
+      text('ua', ua);
+      text('screen', screen.width + ' × ' + screen.height + (window.devicePixelRatio ? ' @ ' + window.devicePixelRatio : ''));
+      document.getElementById('lookup-form').parentNode.style.display = 'none';
+    };
+    var script = document.createElement('script');
+    script.src = './iphone-classic.js?v=3.4.0-preview.11';
+    document.getElementsByTagName('head')[0].appendChild(script);
+  }());
+</script>
 <!-- Keep all demo imports on the same release; an older library may omit fields this page uses. -->
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.10",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.10",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.10",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.10",
-    "./signals.js": "./signals.js?v=3.4.0-preview.10"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.11",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.11",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.11",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.11",
+    "./signals.js": "./signals.js?v=3.4.0-preview.11"
   }
 }
 </script>
@@ -106,7 +129,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
   const ua = document.querySelector('#ua');
   const screenLine = document.querySelector('#screen');
   const source = document.querySelector('#source');
-  const diagnostics = Object.fromEntries(['viewport', 'type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gpu-timing', 'gamut', 'codec', 'cadence', 'catalog']
+  const diagnostics = Object.fromEntries(['viewport', 'type-basis', 'os', 'arch', 'compute', 'chassis', 'touch', 'displays', 'gpu', 'gpu-limit', 'gpu-timing', 'gamut', 'codec', 'video-encode', 'cadence', 'catalog']
     .map(id => [id, document.getElementById(id)]));
   const form = document.querySelector('#lookup-form');
   const input = document.querySelector('#identifier');
@@ -129,8 +152,14 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
   const modelEvidence = { gpu: 'Named chip', 'legacy-gpu': 'Legacy WebGL renderer', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
-    ios: 'OS compatibility', 'screen-bucket': 'Possible Safari screen-size bucket', 'layout-width': 'Layout width at 1×', av1: 'AV1 support',
+    ios: 'OS compatibility', 'ios-maintenance': 'iOS maintenance release', 'screen-bucket': 'Possible Safari screen-size bucket',
+    'ios-distribution': 'Models eligible for this iOS patch',
+    'layout-width': 'Layout width at 1×', av1: 'AV1 support', 'display-p3': 'Display P3', 'display-srgb': 'sRGB (legacy display)',
+    'astc-hdr': 'ASTC HDR textures', 'astc-ldr': 'LDR-only ASTC textures', 'prores-type': 'ProRes type support',
     'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence',
+    'gpu-render-msaa': 'Verified 8× color rendering', 'gpu-fp32-subnormal': 'FP32 shader arithmetic',
+    'video-encode': 'Synthetic AVC and HEVC output',
+    'gpu-workgroups': 'GPU workgroup timing step',
     'scroll-cadence': 'Fast native scroll updates', 'gpu-memory-timing': 'Fast GPU memory timing' };
 
   function signal(name, value) {
@@ -183,14 +212,20 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     const computerGpu = hardware?.gpuApproximate ? `Approximate renderer · ${hardware.gpu}`
       : hardware?.gpu ?? (hardware?.chip ? `Apple ${hardware.chip}` : null);
     signal('gpu', observed ? [`WebGPU BC: ${support(observed.gpuBc)}`,
+      observed.astcProfile && `ASTC: ${observed.astcProfile.toUpperCase()}`,
+      observed.webGLRender?.samples && `${observed.webGLRender.samples}× MSAA verified`,
+      observed.webGLRender?.fp32Subnormals && `FP32 subnormals: ${observed.webGLRender.fp32Subnormals}`,
+      observed.workgroupBoundary && `Step at ${observed.workgroupBoundary} workgroups`,
       observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip, observed.legacyGpu].filter(Boolean).join(' · ') : computerGpu);
     signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);
     const gpuTiming = observed?.gpuMemoryTiming;
     signal('gpu-timing', gpuTiming ? `${gpuTiming.averageMs} ms average · ${gpuTiming.samplesMs.join(' / ')} ms` : null);
-    signal('gamut', observed?.p3 ? 'Display P3' : null);
+    signal('gamut', observed?.p3 ? 'Display P3' : observed?.srgb ? 'sRGB' : null);
     signal('codec', observed ? `${support(observed.av1)} · MP4: ${playback(observed.av1Mp4)} · WebM: ${playback(observed.av1Webm)}` +
       (observed.av1Media ? ` · Media Capabilities: ${observed.av1Media}` : '')
       : mac?.av1PowerEfficient === true ? '4K decode reported power-efficient' : null);
+    const encoded = observed?.videoEncode;
+    signal('video-encode', encoded ? `AVC slices: ${encoded.avcSlices.join('/')} B · HEVC IDR: ${encoded.hevcIdr} B` : null);
     signal('cadence', observed ? [observed.frameHz != null && `${observed.frameHz} fps observed`,
       observed.scrollHz != null && `${observed.scrollHz} scroll updates/s observed`].filter(Boolean).join(' · ') ||
       'Not checked or unavailable' : null);
@@ -254,7 +289,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
       lookup.textContent = lookupResult.model ? `Supplied model: ${lookupResult.label}` : 'No matching Apple model.';
     }
   }
-  start().catch(error => {
+  if (!window.devicorShowClassic) start().catch(error => {
     console.error('Devicor could not start', error);
     if (!detector) label.textContent = 'Detection unavailable';
   });

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO_FILES = {'index.html', 'devicor.js', 'catalog-store.js', 'desktop.js', 'iphone-estimate.js', 'signals.js'}
+DEMO_FILES = {'index.html', 'devicor.js', 'catalog-store.js', 'desktop.js', 'iphone-estimate.js', 'iphone-classic.js', 'signals.js'}
 CATALOG = re.compile(r'catalog/(?:apple|mac|ipad|iphone|android-[0-3][0-9a-f])\.json')
 
 

@@ -1,6 +1,6 @@
 {
   "name": "devicor",
-  "version": "3.4.0-preview.10",
+  "version": "3.4.0-preview.11",
   "description": "Browser device detection with reported models, evidence-based estimates, and independent form factors.",
   "license": "BSD-3-Clause",
   "type": "module",
@@ -10,6 +10,7 @@
     "signals.js",
     "catalog-store.js",
     "iphone-estimate.js",
+    "iphone-classic.js",
     "desktop.js",
     "catalog/*.json",
     "THIRD-PARTY-NOTICES.md"
@@ -35,6 +36,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "catalog:update": "python3 tools/update_catalog.py"
+    "catalog:update": "python3 tools/update_catalog.py && node tools/build-iphone-classic.mjs",
+    "verify:iphones": "node tools/research/iphone-audit.mjs iPhone --require-shortlist"
   }
 }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { createDetector } from '../devicor.js';
 
 async function serve(t, handler) {
@@ -21,6 +22,73 @@ const staticPage = path => /^\/(apple|iphone|ipad|mac|android-[0-3][0-9a-f])\.js
   ? readFile(new URL('../catalog' + path, import.meta.url)) : null;
 const safari = (os, version = os) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os}_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version}.0 Mobile/15E148 Safari/604.1`;
 const phone = { userAgent: safari(18, 26), width: 393, height: 852, dpr: 3 };
+
+test('classic Safari uses a named renderer only on matching firmware and keeps zoomed models eligible', async () => {
+  const script = await readFile(new URL('../iphone-classic.js', import.meta.url), 'utf8');
+  for (const [renderer, os, w, h, expected] of [
+    ['Apple A7 GPU', '10_3_3', 320, 568, 'iPhone 5s'],
+    ['PowerVR SGX 543', '10_3_3', 320, 568, 'iPhone 5 / iPhone 5c'],
+    ['Apple A9 GPU', '11_4_1', 320, 568, 'iPhone 6s / iPhone SE (1st generation)'],
+    ['Apple A10 GPU', '11_4_1', 375, 667, 'iPhone 7'],
+    ['Apple GPU', '11_4_1', 375, 667, 'iPhone'],
+    ['Apple A10 GPU, or similar', '11_4_1', 375, 667, 'iPhone'],
+    ['Apple A10 GPU', '12_2', 375, 667, 'iPhone'],
+  ]) {
+    let contexts = 0, released = 0;
+    const gl = { getExtension: n => n === 'WEBGL_debug_renderer_info' ? { UNMASKED_RENDERER_WEBGL: 37446 } : { loseContext() { released++; } },
+      getParameter: () => renderer };
+    const window = { document: { createElement: () => ({ getContext() { contexts++; return gl; } }) },
+      screen: { width: w, height: h }, devicePixelRatio: 2, navigator: { userAgent: safari(Number(os.split('_')[0])).replace(/OS \d+_7/, `OS ${os}`) } };
+    runInNewContext(script, { window, Promise: undefined, fetch: undefined, JSON: undefined });
+    const r = window.DevicorClassic.detect();
+    assert.equal(r.label, expected); assert.equal(r.modelCode, null);
+    assert.equal(contexts, os === '12_2' ? 0 : 1); assert.equal(released, contexts);
+  }
+});
+
+test('classic Safari and the public API agree on legacy firmware, including the three-way collision', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const classic = await readFile(new URL('../iphone-classic.js', import.meta.url), 'utf8');
+  const launch = 'Mozilla/5.0 (iPhone; U; CPU like Mac OS X; en) AppleWebKit/420+ (KHTML, like Gecko) Version/3.0 Mobile/1A543a Safari/419.3';
+  const os3 = 'Mozilla/5.0 (iPhone; U; CPU iPhone OS 3_1_3 like Mac OS X; en-us) AppleWebKit/528.18 (KHTML, like Gecko) Version/4.0 Mobile/7E18 Safari/528.16';
+  const ios4 = 'Mozilla/5.0 (iPhone; U; CPU iPhone OS 4_3_5 like Mac OS X; en-us) AppleWebKit/533.17.9 (KHTML, like Gecko) Version/5.0.2 Mobile/8L1 Safari/6533.18.5';
+  const ios7 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 7_0_5 like Mac OS X) AppleWebKit/537.51.1 (KHTML, like Gecko) Version/7.0 Mobile/11B601 Safari/9537.53';
+  const ios12 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 12_3_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.1 Mobile/15E148 Safari/604.1';
+  const { entries } = JSON.parse(await staticPage('/iphone.json'));
+  const compatible = Object.keys(entries).filter(name => {
+    const p = entries[name];
+    return p.ios[0] <= 3 && (p.ios[1] == null || p.ios[1] >= 3) &&
+      p.displays.some(([w,h,dpr]) => w === 320 && h === 480 && dpr === 1);
+  });
+  // Independent oracle: the iPhone restore product list for build 7E18.
+  assert.deepEqual(compatible.sort(), ['iPhone (1st generation)', 'iPhone 3G', 'iPhone 3GS']);
+  for (const [ua, w, h, dpr, expected] of [
+    [launch, 320, 480, 1, 'iPhone (1st generation)'],
+    [os3, 320, 480, 1, 'iPhone'], // iPhone1,1; iPhone1,2; iPhone2,1 all shipped this build.
+    [ios4, 320, 480, 1, 'iPhone 3GS'],
+    [ios4.replace('4_3_5', '4_2_1').replace('8L1', '8C148'), 320, 480, 1, 'iPhone 3G / iPhone 3GS'],
+    [safari(6).replace('6_7', '6_1_6'), 320, 480, 1, 'iPhone 3GS'],
+    [ios7.replace('7_0_5', '7_0_1').replace('11B601', '11A470a'), 320, 568, 2, 'iPhone 5c / iPhone 5s'],
+    [ios7, 320, 568, 2, 'iPhone 5c / iPhone 5s'],
+    [ios7.replace('7_0_5', '7_0_6').replace('11B601', '11B651'), 320, 568, 2, 'iPhone'],
+    [safari(9).replace('9_7', '9_3_6'), 320, 480, 2, 'iPhone 4S'],
+    [safari(10).replace('10_7', '10_3_4'), 568, 320, 2, 'iPhone 5 / iPhone 5c'],
+    [safari(12).replace('12_7', '12_5_8'), 320, 568, 2, 'iPhone 5s / iPhone 6'],
+    [ios12, 414, 736, 3, 'iPhone 8 Plus'],
+    [ios12, 375, 667, 3, 'iPhone 8 Plus'],
+    [ios12.replace('12_3_2', '12_3_1'), 414, 736, 3, 'iPhone'],
+  ]) {
+    const window = { navigator: { userAgent: ua }, screen: { width: w, height: h }, devicePixelRatio: dpr };
+    runInNewContext(classic, { window, Promise: undefined, fetch: undefined, JSON: undefined });
+    const old = window.DevicorClassic.detect();
+    const modern = await identify({ userAgent: ua, width: w, height: h, dpr });
+    assert.equal(old.label, expected);
+    assert.equal(modern.label, expected);
+    assert.equal(old.modelCode, null);
+    assert.equal(old.match, modern.match);
+    assert.equal(old.model, modern.model);
+  }
+});
 const reduced = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36';
 
 test('Safari 14 can load iPhone profiles and use reported Apple IDs without Object.hasOwn', async t => {
@@ -75,6 +143,8 @@ for (const [renderer, width, height, os, label, chip] of [
   ['PowerVR SGX 543', 320, 568, 10, 'iPhone 5 / iPhone 5c', null],
   ['PowerVR SGX 543', 320, 480, 7, 'iPhone 4S', null],
   ['PowerVR SGX 535', 320, 480, 7, 'iPhone 4', null],
+  ['PowerVR G6430', 320, 568, 12, 'iPhone 5s', null],
+  ['PowerVR GT 7600', 320, 568, 15, 'iPhone 6s / iPhone SE (1st generation)', null],
   ['PowerVR SGX 543, or similar', 320, 568, 10, 'iPhone', null],
 ]) {
   test(`legacy renderer ${renderer} at ${width}×${height} on iOS ${os} → ${label}`, async t => {
@@ -85,6 +155,56 @@ for (const [renderer, width, height, os, label, chip] of [
     assert.equal(result.modelCode, null);
     assert.equal(diagnostics.observed.chip, chip);
     assert.equal(diagnostics.observed.legacyGpu ?? null, renderer.endsWith('similar') ? null : renderer);
+  });
+}
+
+for (const [name, major, minor, width, height, dpr, observations, expected] of [
+  ['iPhone 7 on its original iOS', 10, 3, 375, 667, 2, { p3: true }, 'iPhone 7'],
+  ['iPhone 7 or 8 with P3', 12, 1, 375, 667, 2, { p3: true }, 'iPhone 7 / iPhone 8'],
+  ['iPhone 7 Plus or 8 Plus with P3 before iOS 15.8', 15, 7, 414, 736, 3, { p3: true }, 'iPhone 7 Plus / iPhone 8 Plus'],
+  ['sRGB does not identify a first-generation SE', 15, 8, 320, 568, 2, { p3: false }, 'iPhone'],
+  ['A13 and later stay eligible when Safari 15.1 reports LDR only', 15, 1, 375, 667, 2, { p3: true, astcProfile: 'ldr' }, 'iPhone'],
+  ['iPhone 8 with a working LDR-only ASTC profile on Safari 16.7', 16, 7, 375, 667, 2, { astcProfile: 'ldr' }, 'iPhone 8'],
+  ['A11 must not match positive ASTC HDR', 16, 7, 375, 667, 2, { astcProfile: 'hdr' }, 'iPhone SE (2nd generation) / iPhone SE (3rd generation)'],
+  ['iPhone 12 mini remains ambiguous among HDR-capable phones', 16, 5, 375, 812, 3, { astcProfile: 'hdr' }, 'iPhone'],
+  ['positive ProRes type support narrows the iOS 15.6 mini cohort', 15, 6, 375, 812, 3,
+    { astcProfile: 'hdr', proResType: true }, 'iPhone 13 Pro Max / iPhone 13 mini'],
+  ['absent ProRes type support does not identify a 12 mini', 15, 6, 375, 812, 3,
+    { astcProfile: 'hdr', proResType: false }, 'iPhone'],
+  ['an iOS 16 observation must not inherit the 15.6 ProRes rule', 16, 6, 375, 812, 3,
+    { astcProfile: 'hdr', proResType: true }, 'iPhone'],
+  ['positive ProRes distinguishes the iOS 15.6 SE models', 15, 6, 375, 667, 2,
+    { astcProfile: 'hdr', p3: true, proResType: true }, 'iPhone SE (3rd generation)'],
+]) {
+  test(`legacy iPhone capability evidence: ${name}`, async t => {
+    const userAgent = safari(major).replace(`OS ${major}_7`, `OS ${major}_${minor}`).replace(`Version/${major}.0`, `Version/${major}.${minor}`);
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ userAgent, width, height, dpr, ...observations });
+    assert.equal(result.label, expected);
+    assert.equal(result.modelCode, null);
+  });
+}
+
+for (const [os, version, width, height, dpr, observations, expected] of [
+  ['15_7', '15.6,2', 375, 812, 3, { astcProfile: 'hdr', proResType: true }, 'iPhone 13 Pro Max / iPhone 13 mini'],
+  ['15_7', '15.6,3', 375, 812, 3, { astcProfile: 'hdr', proResType: true }, 'iPhone'],
+  ['12_5_8', '12.1.2', 320, 568, 2, {}, 'iPhone 5s / iPhone 6'],
+  ['12_4_1', '12.1.2', 320, 568, 2, {}, 'iPhone'],
+  ['15_8_8', '15.6.1', 375, 667, 2, { p3: true }, 'iPhone 7'],
+  ['15_8_8', '15.6.1', 414, 736, 3, { p3: true }, 'iPhone 7 Plus'],
+  ['15_8_8', '15.6.1', 320, 568, 2, { p3: false, srgb: true }, 'iPhone 6s / iPhone SE (1st generation)'],
+  ['15_8_8', '15.6.1', 320, 568, 2, { p3: false }, 'iPhone'],
+  ['15_8_8', '15.6.1', 320, 568, 2, { p3: false, srgb: true, multipleDisplays: true }, 'iPhone'],
+  ['16_7_2', '16.6', 375, 667, 2, {}, 'iPhone'],
+  ['16_7_3', '16.6', 375, 667, 2, {}, 'iPhone 8'],
+  ['16_7', '16.6', 375, 667, 2, {}, 'iPhone'],
+]) {
+  test(`maintenance iOS ${os} at ${width}×${height}: ${expected}`, async t => {
+    const userAgent = safari(15).replace('OS 15_7', `OS ${os}`).replace('Version/15.0', `Version/${version}`);
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ userAgent, width, height, dpr, ...observations });
+    assert.equal(result.label, expected);
+    assert.equal(result.modelCode, null);
   });
 }
 
@@ -227,6 +347,237 @@ function phoneBrowser(t, { userAgent = phone.userAgent, mp4 = '', webm = null, m
   return hz => { interval = 1000 / hz; };
 }
 
+const graphicsCollision = [402, 874];
+for (const [os, browserMajor, width, height, expected] of [
+  ['14_2_1', 14, 375, 812, 'iPhone 12 Pro Max / iPhone 12 mini'],
+  ['16_0_1', 16, 390, 844, 'iPhone 14'],
+  ['16_0_1', 16, 375, 812, 'iPhone 14 Plus / iPhone 14 Pro Max'],
+  ['14_2', 14, 375, 812, 'iPhone'],
+  ['16_0_2', 16, 390, 844, 'iPhone'],
+  ['16_0_1_7', 16, 390, 844, 'iPhone'],
+  ['16_0_1', 26, 390, 844, 'iPhone'],
+]) {
+  test(`firmware distribution: OS ${os}, Safari ${browserMajor}, ${width}px`, async t => {
+    const userAgent = safari(18, browserMajor).replace('OS 18_7', `OS ${os}`);
+    const { identify } = createDetector(await serve(t, staticPage));
+    const r = await identify({ userAgent, width, height, dpr: 3 });
+    assert.equal(r.label, expected);
+    assert.equal(r.modelCode, null);
+    if (expected !== 'iPhone') {
+      assert.equal(r.match, expected.includes(' / ') ? 'family' : 'estimated');
+      assert.ok((r.estimate ?? r.modelDiagnostics).evidence.includes('ios-distribution'));
+    }
+  });
+}
+
+for (const [os, browser, expected] of [
+  ['18_7_3', '18.7.3', 'iPhone XS / iPhone XS Max'],
+  ['18_7_12', '18.7.12', 'iPhone XS / iPhone XS Max'],
+  ['18_7_2', '18.7.2', 'iPhone'],
+  ['18_7_7', '18.7.7', 'iPhone'],
+  ['18_7_8', '18.7.8', 'iPhone'],
+  ['18_7_13', '18.7.13', 'iPhone'],
+  ['18_7', '18.7.3', 'iPhone'],
+  ['18_7_3', '26.0', 'iPhone'],
+]) {
+  test(`A12 firmware distribution: OS ${os}, Safari ${browser} → ${expected}`, async t => {
+    const userAgent = safari(18, 18).replace('OS 18_7', `OS ${os}`).replace('Version/18.0', `Version/${browser}`);
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ userAgent, width: 375, height: 812, dpr: 3 });
+    assert.equal(result.label, expected);
+    assert.equal(result.model, null);
+    assert.equal(result.modelCode, null);
+    assert.equal(result.modelDiagnostics.evidence.includes('ios-distribution'), expected !== 'iPhone');
+  });
+}
+const pair17 = 'iPhone 17 / iPhone 17 Pro';
+for (const [scenario, browser, screen, webGLRender, expected] of [
+  ['4× alone does not exclude Apple10', '26.4', graphicsCollision, { samples: 4 }, 'iPhone'],
+  ['working 8× color rendering on Safari 26', '26.4', graphicsCollision, { samples: 8 }, pair17],
+  ['8× and verified FP32 flush on Safari 27.2', '27.2', [414, 896], { samples: 8, fp32Subnormals: 'flushed' }, pair17],
+  ['8× and preserved FP32 subnormals', '27.2', graphicsCollision, { samples: 8, fp32Subnormals: 'preserved' }, 'iPhone 18 Pro'],
+  ['8× but no valid FP32 readback', '27.2', graphicsCollision, { samples: 8 }, 'iPhone'],
+  ['unverified Safari build can hide preservation', '27.3', graphicsCollision, { samples: 8, fp32Subnormals: 'flushed' }, 'iPhone'],
+  ['an untested Safari patch is not the measured FP32 build', '27.2.1', graphicsCollision, { samples: 8, fp32Subnormals: 'flushed' }, 'iPhone'],
+  ['FP32 result without the baseline render', '27.2', graphicsCollision, { fp32Subnormals: 'flushed' }, 'iPhone'],
+  ['8× distinguishes the later e-model from other 390px phones', '27.2', [390, 844], { samples: 8 }, 'iPhone 17e'],
+]) {
+  test(`Safari hardware operations: ${scenario}`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const [width, height] = screen;
+    const userAgent = safari(18, 27).replace('Version/27.0', `Version/${browser}`);
+    const result = await identify({ userAgent, width, height, dpr: 3,
+      layoutViewport: [width === 414 ? 402 : width, 714], layoutAtUnitScale: true, webGLRender });
+    assert.equal(result.label, expected);
+    assert.equal(result.modelCode, null);
+    if (expected === pair17) assert.deepEqual(result.modelDiagnostics.candidates, ['iPhone 17', 'iPhone 17 Pro']);
+  });
+}
+
+test('a rounded screen with unqualified layout does not use a graphics challenge', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ userAgent: safari(18, 27).replace('27.0', '27.2'), width: 414, height: 896, dpr: 3,
+    layoutViewport: [402, 714], layoutAtUnitScale: false, webGLRender: { samples: 8, fp32Subnormals: 'flushed' } });
+  assert.equal(result.label, 'iPhone');
+  assert.equal(result.modelDiagnostics.observed.webGLRender, undefined);
+});
+
+const a15Encode = { avcSlices: [5855, 268, 316, 359, 254, 186, 269, 318], hevcIdr: 4110 };
+test('428px on Safari 26.6.1 needs the complete A15 codec observation and the 21-workgroup step', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
+  const { groups, avcSlices, hevcSlices } = captures.find(row => row.role === '428px joint capture');
+  const input = { userAgent: safari(18, 26).replace('Version/26.0', 'Version/26.6.1'), width: 428, height: 926, dpr: 3,
+    layoutViewport: [428, 781], layoutAtUnitScale: true, gpuBc: false,
+    videoEncode: { avcSlices, hevcIdr: hevcSlices[0], hevcSlices }, workgroupTimes: groups };
+  const result = await identify(input);
+  assert.equal(result.label, 'iPhone 13 Pro Max / iPhone 14 Plus');
+  assert.equal(result.model, null);
+  assert.equal(result.modelCode, null);
+  assert.ok(result.modelDiagnostics.evidence.includes('gpu-workgroups'));
+  for (const change of [ { workgroupTimes: undefined }, { videoEncode: a15Encode }, { gpuBc: undefined },
+    { layoutAtUnitScale: false }, { width: 414, height: 896 },
+    { workgroupTimes: captures.find(row => row.model === 'iPhone 12 Pro').groups } ]) {
+    assert.equal((await identify({ ...input, ...change })).label, 'iPhone');
+  }
+});
+test('390px A15 cohort requires agreement between full codec output and the measured GPU step', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
+  const input = { userAgent: safari(18, 26).replace('Version/26.0', 'Version/26.6.1'), width: 390, height: 844,
+    dpr: 3, layoutViewport: [390, 699], layoutAtUnitScale: true, gpuBc: false,
+    videoEncode: { ...a15Encode, hevcSlices: [4110,268,415,423,1940,231,448,1049] } };
+  const groups = name => captures.find(row => row.model === name).groups;
+  for (const [changes, expected] of [
+    [{ workgroupTimes: groups('iPhone 13') }, 'iPhone 13 / iPhone 13 Pro'],
+    [{ workgroupTimes: groups('iPhone 14') }, 'iPhone 13 Pro / iPhone 14'],
+    [{ workgroupTimes: groups('iPhone 14'), userAgent: input.userAgent.replace('26.6.1', '26.5') }, 'iPhone 13 Pro / iPhone 14'],
+    [{ workgroupTimes: groups('iPhone 13'), userAgent: input.userAgent.replace('26.6.1', '26.5') }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 14 Pro Max') }, 'iPhone'],
+    [{ workgroupTimes: {16:[300,300,300],17:[570,570,300],20:[570,570,300],21:[570,570,570]} }, 'iPhone'],
+    [{ workgroupTimes: { ...groups('iPhone 13'), 16:[0,300,300] } }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 13'), videoEncode: { ...input.videoEncode, hevcSlices: [4110,268,415,423,1940,228,435,1076] } }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 12 Pro'), videoEncode: { ...input.videoEncode, hevcSlices: [4245,520,451,606,2216,334,450,894] } }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 13'), videoEncode: a15Encode }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 13'), layoutAtUnitScale: false }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 13'), gpuBc: undefined }, 'iPhone'],
+    [{ workgroupTimes: groups('iPhone 13'), userAgent: input.userAgent.replace('26.6.1', '26.7') }, 'iPhone'],
+  ]) {
+    const r = await identify({ ...input, ...changes });
+    assert.equal(r.label, expected);
+    assert.equal(r.model, null);
+    assert.equal(r.modelCode, null);
+  }
+});
+test('a masked 14 Plus can use the 428px encoder cohort only with a corroborated, unscaled layout', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { userAgent: safari(18, 26).replace('Version/26.0', 'Version/26.5'),
+    width: 414, height: 896, dpr: 3, layoutViewport: [428, 781], layoutAtUnitScale: true, gpuBc: false, videoEncode: a15Encode };
+  const r = await identify(input);
+  assert.deepEqual(r.modelDiagnostics.candidates, ['iPhone 13 Pro Max', 'iPhone 14 Plus']);
+  assert.deepEqual(r.modelDiagnostics.observed.screen, [414, 896, 3]);
+  for (const change of [{ gpuBc: null }, { gpuBc: true }, { layoutAtUnitScale: false }, { multipleDisplays: true },
+    { layoutViewport: [430, 781] }, { videoEncode: { ...a15Encode, hevcIdr: 4097 } }]) {
+    const control = await identify({ ...input, ...change });
+    assert.ok(!(control.estimate ?? control.modelDiagnostics)?.evidence.includes('video-encode'));
+  }
+});
+for (const [scenario, version, observation, expected] of [
+  ['A14 encode', '18.5', { avcSlices: [5855, 311, 286, 339, 265, 190, 254, 290], hevcIdr: 4097 }, 'iPhone 12 Pro Max'],
+  ['A15 encode', '26.5', a15Encode, 'iPhone 13 Pro Max / iPhone 14 Plus'],
+  ['mixed encode', '26.5', { ...a15Encode, hevcIdr: 4097 }, 'iPhone'],
+  ['changed AVC output', '27.0.1', { ...a15Encode, avcSlices: [5855, 268, 316, 359, 254, 186, 269, 319] }, 'iPhone'],
+  ['untested Safari release', '27.2', a15Encode, 'iPhone'],
+]) {
+  test(`428px encoder cohort with ${scenario} on Safari ${version}`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const userAgent = safari(18, 27).replace('Version/27.0', `Version/${version}`).replace('OS 18_7', 'OS 18_5');
+    const result = await identify({ userAgent, width: 428, height: 926, dpr: 3,
+      layoutViewport: [428, 745], layoutAtUnitScale: true, videoEncode: observation });
+    assert.equal(result.label, expected);
+    assert.equal(result.modelCode, null);
+    assert.equal(result.estimate?.confidence ?? null, expected === 'iPhone 12 Pro Max' ? 'low' : null);
+  });
+}
+
+test('a late AVC completion cannot start HEVC after the encoder deadline', async t => {
+  phoneBrowser(t, { userAgent: safari(18, 27).replace('27.0', '26.5'),
+    screen: { width: 428, height: 926, orientation: { type: 'portrait-primary' } },
+    layout: { width: 428, height: 781, meta: 'width=device-width, initial-scale=1' } });
+  document.addEventListener = () => {};
+  document.removeEventListener = () => {};
+  let release, expire, armed = false, finishFrame = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const configurations = [];
+  const instances = [];
+  class Encoder {
+    state = 'unconfigured';
+    constructor({ output }) { this.output = output; instances.push(this); }
+    configure(config) { configurations.push(config.codec); this.state = 'configured'; }
+    encode(frame) {
+      const { timestamp } = frame;
+      const index = Math.round(timestamp * 30 / 1e6);
+      const length = a15Encode.avcSlices[index];
+      this.output({ timestamp, type: index === 0 ? 'key' : 'delta', byteLength: length + 4,
+        copyTo(bytes) { new DataView(bytes.buffer).setUint32(0, length); bytes[4] = index === 0 ? 5 : 1; } },
+      { decoderConfig: { description: Uint8Array.of(1, 66, 192, 12, 255).buffer } });
+    }
+    flush() { armed = true; return pending; }
+    close() { this.state = 'closed'; }
+  }
+  const VideoFrame = class {
+    constructor(pixels, { timestamp }) { this.timestamp = timestamp; }
+    close() { finishFrame++; }
+  };
+  for (const [name, value] of Object.entries({ VideoEncoder: Encoder, VideoFrame })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+  }
+  let timerRegistered;
+  const ready = new Promise(resolve => { timerRegistered = resolve; });
+  const timeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms === 180 && armed) { expire = callback; timerRegistered(); return 0; }
+    return timeout(callback, ms, ...args);
+  });
+  const checked = createDetector(await serve(t, staticPage)).detect();
+  await Promise.race([ready, checked]);
+  assert.equal(typeof expire, 'function');
+  expire();
+  const result = await checked;
+  assert.equal(result.label, 'iPhone');
+  assert.equal(result.modelDiagnostics.observed.videoEncode, undefined);
+  assert.equal(instances[0].state, 'closed');
+  assert.equal(finishFrame, 8);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(configurations, ['avc1.42001e']);
+});
+
+for (const [renderer, profiles, expected] of [
+  ['Apple GPU', ['ldr'], 'iPhone 8'],
+  ['Apple GPU', [], 'iPhone'],
+  ['Unverified adapter', ['ldr'], 'iPhone'],
+]) {
+  test(`Safari 16.6 WebGL reports ${renderer} / ${JSON.stringify(profiles)} → ${expected}`, async t => {
+    phoneBrowser(t, { userAgent: safari(16).replace('16_7', '16_6').replace('Version/16.0', 'Version/16.6'),
+      screen: { width: 375, height: 667 }, dpr: 2 });
+    const createElement = document.createElement;
+    document.createElement = name => name === 'canvas' ? {
+      getContext: type => type === 'webgl2' ? {
+        getParameter: () => renderer,
+        getExtension: extension => extension === 'WEBGL_debug_renderer_info' ? { UNMASKED_RENDERER_WEBGL: 37446 }
+          : extension === 'WEBGL_compressed_texture_astc' ? { getSupportedProfiles: () => profiles } : null,
+      } : null,
+    } : createElement(name);
+    const { detect } = createDetector(await serve(t, staticPage));
+    const result = await detect();
+    assert.equal(result.label, expected);
+    assert.equal((result.estimate ?? result.modelDiagnostics).observed.astcProfile, expected === 'iPhone 8' ? 'ldr' : undefined);
+  });
+}
+
 function gpuMemoryBrowser(t, samples, { fallback = false, waitForWarmup, ...browser } = {}) {
   const passes = [], buffers = [];
   let time = 0, devices = 0, destroyed = 0, queued = null, sample = 0;
@@ -365,17 +716,21 @@ test('overlapping detections share one WebGPU device and one sampling run', asyn
 const scrollTrace13Pro = [25, 34, 43, 51, 60, 65, 73, 86, 91, 99, 108, 117, 126, 134, 143, 152, 156, 165, 174, 182, 191, 199, 208, 217];
 const scrollTrace13 = [73, 89, 105, 130, 146, 162, 177, 194, 210, 225, 241, 257, 274, 289, 305, 330, 346, 362, 378];
 
-for (const [scenario, trace, expected, reducedMotion = false] of [
+const scrollMax17 = { width: 428, height: 926, userAgent: safari(17).replace('OS 17_7', 'OS 17_6_1').replace('Version/17.0', 'Version/17.6') };
+for (const [scenario, trace, expected, reducedMotion = false, max] of [
   ['13 Pro fast scroll', scrollTrace13Pro, 'iPhone 13 Pro'],
   ['13 slow scroll', scrollTrace13, null],
   ['batched scroll updates', [20, 24, 37, 41, 54, 58, 71, 75, 88, 92, 105, 109, 122, 126, 139, 143], null],
   ['reduced motion skips the probe', [], null, true],
+  ['13 Pro Max fast scroll on Safari 17.6', scrollTrace13Pro, 'iPhone 13 Pro Max', false, scrollMax17],
+  ['428px slow scroll on Safari 17.6', scrollTrace13, null, false, scrollMax17],
 ]) {
-  test(`Safari 26 390px collision: ${scenario}`, async t => {
+  test(`Native scroll evidence: ${scenario}`, async t => {
     const api = await serve(t, staticPage);
-    phoneBrowser(t, { userAgent: safari(18, 26).replace('26.0', '26.2'), reducedMotion,
-      screen: { width: 390, height: 844, orientation: { type: 'portrait-primary' } },
-      layout: { width: 390, height: 680, meta: 'width=device-width, initial-scale=1' } });
+    const { width, height, userAgent } = max ?? { width: 390, height: 844, userAgent: safari(18, 26).replace('26.0', '26.2') };
+    phoneBrowser(t, { userAgent, reducedMotion,
+      screen: { width, height, orientation: { type: 'portrait-primary' } },
+      layout: { width, height: 680, meta: 'width=device-width, initial-scale=1' } });
     const doc = globalThis.document;
     const createElement = doc.createElement;
     let ms = 0, pos = 0, inserted = 0, removed = 0, cancelled = 0;
