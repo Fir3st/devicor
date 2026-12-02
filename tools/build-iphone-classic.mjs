@@ -18,8 +18,7 @@ function labelIndex(r) {
 const firmware = iPhoneFirmwareReleases.filter(release => Number(release.split('_')[0]) <= 12);
 for (const os of [...Array.from({ length: 12 }, (_, i) => String(i + 1)), ...firmware, '12_5']) {
   const major = Number(os.split('_')[0]);
-  const browser = major === 4 && os.startsWith('4_3') ? 5 : major;
-  const userAgent = `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${browser}.0 Mobile/15E148 Safari/604.1`;
+  const userAgent = `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148`;
   const row = rows[os] = {};
   for (const key of modes) {
     const display = key.split('x').map(Number);
@@ -54,15 +53,13 @@ function install(rows, labels, firstBuild, graphics, renderers) {
   }
   function detect() {
     var ua = window.navigator.userAgent, screen = window.screen, dpr = window.devicePixelRatio;
-    var browser = /AppleWebKit\/[\d.]+\+? \(KHTML, like Gecko\) Version\/(\d+)[\d.]* Mobile\/\w+ Safari\/[\d.]+$/.exec(ua);
-    if (!browser || +browser[1] > 12 || !/\(iPhone;/.test(ua)) return null;
+    if (!/\(iPhone;/.test(ua) || !/AppleWebKit\//.test(ua)) return null;
     var os = /\bCPU iPhone OS (\d+(?:_\d+){0,2}) like Mac OS X[;)]/.exec(ua);
-    var original = !os && +browser[1] === 3 && /\bCPU like Mac OS X[;)]/.test(ua) && firstBuild.test(ua);
+    var original = !os && /\bCPU like Mac OS X[;)]/.test(ua) && firstBuild.test(ua);
     if (!os && !original) return null;
     var release = original ? '1' : os[1], major = release.split('_')[0];
     if (!rows[major] || +major < 1 || +major > 12) return null;
-    var sameOS = +browser[1] === +major || (+major === 4 && +browser[1] === 5);
-    var cohort = sameOS && rows[release] ? release : major;
+    var cohort = rows[release] ? release : major;
     if (/^12_5(?:_|$)/.test(release)) cohort = '12_5';
     // Missing DPR can only be supplied for a firmware build confined to one handset.
     if (original && typeof dpr === 'undefined') dpr = 1;

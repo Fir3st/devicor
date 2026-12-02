@@ -104,7 +104,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
       document.getElementById('lookup-form').parentNode.style.display = 'none';
     };
     var script = document.createElement('script');
-    script.src = './iphone-classic.js?v=3.4.0-preview.12';
+    script.src = './iphone-classic.js?v=3.4.0-preview.13';
     document.getElementsByTagName('head')[0].appendChild(script);
   }());
 </script>
@@ -112,11 +112,11 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.12",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.12",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.12",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.12",
-    "./signals.js": "./signals.js?v=3.4.0-preview.12"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.13",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.13",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.13",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.13",
+    "./signals.js": "./signals.js?v=3.4.0-preview.13"
   }
 }
 </script>
@@ -152,12 +152,12 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     unknown: 'Device type unknown', tv: 'TV', xr: 'XR headset' };
   const modelEvidence = { gpu: 'Named chip', 'legacy-gpu': 'Legacy WebGL renderer', 'webgpu-adapter': 'WebGPU adapter name', 'webgpu-texture': 'GPU texture limit',
     'cpu-capacity': 'CPU count', 'av1-decoder': '4K AV1 decode', battery: 'Battery signal', screen: 'Display mode',
-    ios: 'OS compatibility', 'ios-maintenance': 'iOS maintenance release', 'screen-bucket': 'Possible Safari screen-size bucket',
+    ios: 'OS compatibility', 'ios-maintenance': 'iOS maintenance release', 'screen-bucket': 'Possible shared screen size',
     'ios-distribution': 'Models eligible for this iOS patch',
     'layout-width': 'Layout width at 1×', av1: 'AV1 support', 'display-p3': 'Display P3', 'display-srgb': 'sRGB (legacy display)',
-    'astc-hdr': 'ASTC HDR textures', 'astc-ldr': 'LDR-only ASTC textures', 'prores-type': 'ProRes type support',
+    'astc-hdr': 'ASTC HDR textures', 'prores-type': 'ProRes type support',
     'gpu-bc': 'WebGPU BC', 'gpu-subgroups': 'WebGPU subgroups', 'refresh-rate': 'Fast frame cadence',
-    'gpu-render-msaa': 'Verified 8× color rendering', 'gpu-fp32-subnormal': 'FP32 shader arithmetic',
+    'gpu-render-msaa': 'Verified 8× color rendering', 'gpu-render-rg32f': 'Verified 4× float color buffer',
     'video-encode': 'Synthetic AVC and HEVC output',
     'gpu-workgroups': 'GPU workgroup timing step',
     'scroll-cadence': 'Fast native scroll updates', 'gpu-memory-timing': 'Fast GPU memory timing' };
@@ -187,8 +187,8 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     if (macGenerationUnresolved) {
       guidance = 'The GPU limit narrows the match, but the chip generation is still unknown.';
     } else if (used.includes('screen-bucket')) {
-      guidance = used.includes('layout-width') ? 'Safari reports a shared screen size. The estimate uses layout width and hardware signals.'
-        : 'Safari may report a shared screen size. The available signals do not narrow it to one or two models.';
+      guidance = used.includes('layout-width') ? 'The browser reports a shared screen size. The estimate uses layout width and hardware signals.'
+        : 'The browser may report a shared screen size. The available signals do not narrow it to one or two models.';
     } else if (device.modelDiagnostics?.reason === 'ambiguous') {
       guidance = 'More than one model matches these browser signals.';
     } else if (!device.model && (device.modelCode || device.family === 'iPhone' || device.family === 'Apple Vision' || device.deviceType === 'tablet' || hardware)) {
@@ -201,8 +201,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     const observed = ['iPhone', 'iPad'].includes(device.family) ? profile?.observed : null;
     signal('viewport', observed?.layoutViewport ? observed.layoutViewport.join(' × ') + ' CSS px' : null);
     signal('type-basis', typeEvidence[factor.source] ?? factor.source ?? 'No distinguishing signal');
-    signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · ` +
-      (observed.safariVersion ? `major only (Safari ${observed.safariVersion})` : 'browser version signal') : hardware?.os);
+    signal('os', observed?.iosVersion ? `${device.family === 'iPad' ? 'iPadOS' : 'iOS'} ${observed.iosVersion} · version signal` : hardware?.os);
     signal('arch', hardware?.architecture);
     signal('compute', [hardware?.logicalProcessors && `${hardware.logicalProcessors} logical processors reported (may be capped)`,
       hardware?.memoryGiB && `RAM bucket: ${hardware.memoryGiB} GiB`].filter(Boolean).join(' · ') || null);
@@ -214,7 +213,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     signal('gpu', observed ? [`WebGPU BC: ${support(observed.gpuBc)}`,
       observed.astcProfile && `ASTC: ${observed.astcProfile.toUpperCase()}`,
       observed.webGLRender?.samples && `${observed.webGLRender.samples}× MSAA verified`,
-      observed.webGLRender?.fp32Subnormals && `FP32 subnormals: ${observed.webGLRender.fp32Subnormals}`,
+       observed.webGLRender?.rg32fSamples && `${observed.webGLRender.rg32fSamples}× RG32F verified`,
       observed.workgroupBoundary && `Step at ${observed.workgroupBoundary} workgroups`,
       observed.gpuSubgroups && 'WebGPU subgroups present', observed.chip, observed.legacyGpu].filter(Boolean).join(' · ') : computerGpu);
     signal('gpu-limit', mac?.webgpuTexture2D ? `${mac.webgpuTexture2D} px · WebGPU 2D textures` : null);

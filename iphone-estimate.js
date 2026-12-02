@@ -49,6 +49,26 @@ function webGLASTCProfile() {
   });
 }
 
+// Apple7 is the first Metal family with native RG32Float multisampling.
+// Apple7/8 do not necessarily support resolving that format to one sample.
+function webGLRG32FSamples() {
+  return withAppleWebGL2(gl => {
+    if (!gl.getExtension('EXT_color_buffer_float') ||
+        !gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RG32F, gl.SAMPLES)?.includes(4)) return null;
+    const frame = gl.createFramebuffer(), color = gl.createRenderbuffer();
+    if (!frame || !color) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RG32F, 2, 2);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE ||
+        gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES) !== 4) return null;
+    gl.clearBufferfv(gl.COLOR, 0, [0.25, 0.5, 0, 1]);
+    gl.finish();
+    return gl.getError() === gl.NO_ERROR && !gl.isContextLost() ? 4 : null;
+  });
+}
+
 function colorSamples(gl) {
   const counts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES);
   if (!counts?.includes(4)) return null;
@@ -76,88 +96,16 @@ function colorSamples(gl) {
   return gl.getError() === gl.NO_ERROR && pixel.every((value, i) => value === (i === 1 ? 0 : 255)) ? samples : null;
 }
 
-function fp32SubnormalMode(gl) {
-  // Each channel tests one operation; alpha is an ordinary-normal control.
-  // Supply uniforms so the translator cannot constant-fold the float operations.
-  const program = gl.createProgram();
-  if (!program) return null;
-  const shaders = [
-    [gl.VERTEX_SHADER, `#version 300 es
-      void main() {
-        vec2 xy = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-        gl_Position = vec4(xy * 2.0 - 1.0, 0, 1);
-      }`],
-    [gl.FRAGMENT_SHADER, `#version 300 es
-      precision highp float;
-      precision highp int;
-      uniform uvec4 words;
-      uniform vec3 scale;
-      out vec4 color;
-      void main() {
-        vec4 v = uintBitsToFloat(words);
-        color = vec4(float(floatBitsToUint(v.x * scale.x) == 0x01000000u),
-                     float(floatBitsToUint(v.y * scale.y) == 0x00400000u),
-                     float(floatBitsToUint(v.z + v.w) == 0x00400000u),
-                     float(floatBitsToUint(v.y * scale.z) == 0x01000000u));
-      }`],
-  ];
-  for (const [type, source] of shaders) {
-    const shader = gl.createShader(type);
-    if (!shader) return null;
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return null;
-    gl.attachShader(program, shader);
-  }
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
-  gl.useProgram(program);
-  gl.clearColor(0, 1, 0, 0);
-  gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.uniform4ui(gl.getUniformLocation(program, 'words'), 0x00400000, 0x00800000, 0x00200000, 0x00200000);
-  gl.uniform3f(gl.getUniformLocation(program, 'scale'), 4, .5, 2);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
-  const pixel = new Uint8Array(4);
-  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-  if (gl.getError() !== gl.NO_ERROR || pixel[3] !== 255) return null;
-  const [input, output, addition] = pixel;
-  if (input === 255 && output === 255 && addition === 255) return 'preserved';
-  if (input === 0 && output === 0 && addition === 0) return 'flushed';
-  return null;
-}
-
-function webGLRenderEvidence(compareFP32) {
-  return withAppleWebGL2(gl => {
-    const samples = colorSamples(gl);
-    if (!samples) return null;
-    // Keep a valid MSAA observation even if this shader path is unavailable.
-    let fp32Subnormals;
-    if (samples === 8 && compareFP32) {
-      try { fp32Subnormals = fp32SubnormalMode(gl); } catch { /* Unknown. */ }
-    }
-    return { samples, ...(fp32Subnormals && { fp32Subnormals }) };
-  });
-}
-
-function validatedRenderEvidence(observation, compareFP32) {
-  const samples = observation?.samples;
-  if (samples !== 4 && samples !== 8) return null;
-  const fp32Subnormals = observation.fp32Subnormals;
-  if (samples === 8 && compareFP32 && (fp32Subnormals === 'preserved' || fp32Subnormals === 'flushed')) {
-    return { samples, fp32Subnormals };
-  }
-  return { samples };
-}
-
 // Paired output observations from the same synthetic stimulus, not chip IDs.
-// See tools/research/apple-methodology.md for build scope and controls.
+// See tools/research/apple-methodology.md for controls.
 const videoPatterns = [
-  ['A14', [5855, 311, 286, 339, 265, 190, 254, 290], 4097],
-  ['A15', [5855, 268, 316, 359, 254, 186, 269, 318], 4110],
+  ['A14', [5855, 311, 286, 339, 265, 190, 254, 290], [
+    [4097, 411, 406, 582, 2165, 300, 416, 803],
+    [4245, 520, 451, 606, 2216, 334, 450, 894],
+  ]],
+  ['A15', [5855, 268, 316, 359, 254, 186, 269, 318], [[4110, 268, 415, 423, 1940, 231, 448, 1049]]],
 ];
 const videoModels = new Set(['iPhone 12 Pro Max', 'iPhone 13 Pro Max', 'iPhone 14 Plus']);
-const videoBuild = /\bVersion\/(?:18\.5|26\.5|27\.0\.1) Mobile\/\w+ Safari\//;
-const hevcA15 = [4110, 268, 415, 423, 1940, 231, 448, 1049];
 const models390 = new Set(['iPhone 12', 'iPhone 12 Pro', 'iPhone 13', 'iPhone 13 Pro', 'iPhone 14']);
 let pendingVideoEncode;
 
@@ -166,10 +114,12 @@ function videoPattern(slices) {
     avc.every((length, index) => slices[index] === length));
 }
 
-function fullA15Video(observation) {
-  return videoPattern(observation?.avcSlices)?.[0] === 'A15' && observation.hevcIdr === hevcA15[0] &&
-    Array.isArray(observation.hevcSlices) && observation.hevcSlices.length === hevcA15.length &&
-    hevcA15.every((length, i) => observation.hevcSlices[i] === length);
+function fullVideoMatch(observation) {
+  const pattern = videoPattern(observation?.avcSlices);
+  if (!pattern || !Array.isArray(observation.hevcSlices)) return null;
+  const [chip, , signatures] = pattern;
+  return signatures.some(slices => observation.hevcIdr === slices[0] && observation.hevcSlices.length === slices.length &&
+    slices.every((length, i) => observation.hevcSlices[i] === length)) ? chip : null;
 }
 
 function videoCohort428(matches) {
@@ -274,27 +224,29 @@ export function phoneDisplay({ width, height, dpr }) {
     ? [short, long, dpr] : null;
 }
 
-export const firstIPhoneBuild = / Mobile\/(?:1A543a|1C25|1C28|3A109a|3B48b|4A93|4A102) Safari\//;
+export const firstIPhoneBuild = / Mobile\/(?:1A543a|1C25|1C28|3A109a|3B48b|4A93|4A102)(?=\s|$)/;
 
-function iosVersion(ua, family) {
-  const safari = safariVersion(ua);
-  // Stock Safari can report Version/27.0 on the iPhone Duo, which shipped
-  // with iOS 27.1. That browser token establishes the major, not the minor.
-  if (family === 'iPhone' && safari?.major === 27 && safari.minor === 0) {
-    return { major: 27, minor: null, safariVersion: '27.0' };
+function iPhoneOSVersion(ua) {
+  const reported = /\bCPU iPhone OS (\d+)(?:[_.](\d+)(?:[_.](\d+))?)? like Mac OS X[;)]/i.exec(ua);
+  if (reported) {
+    const [, major, minor, patch] = reported;
+    // Modern iPhone UAs can freeze at 18.6/18.7. They establish a floor, not the current OS.
+    if (+major === 18 && +minor >= 6 && patch == null) return { minimumMajor: 18 };
+    return { major: +major, minor: minor == null ? null : +minor, patch: patch == null ? null : +patch,
+      release: reported.slice(1).filter(part => part != null).join('_') };
   }
+  // The original firmware omits an OS token but exposes a handset-specific build ID.
+  return /\(iPhone; (?:U; )?CPU like Mac OS X[;)]/.test(ua) && firstIPhoneBuild.test(ua) ? { major: 1 } : null;
+}
+
+function iPadOSVersion(ua) {
+  const safari = safariVersion(ua);
   if (safari?.major >= 26) return safari;
-  const reported = (family === 'iPad' ? /\bCPU (?:iPad )?OS (\d+)(?:[_.](\d+))?/i
-    : /\bCPU iPhone OS (\d+)(?:[_.](\d+)(?:[_.](\d+))?)?/i).exec(ua);
+  const reported = /\bCPU (?:iPad )?OS (\d+)(?:[_.](\d+))?/i.exec(ua);
   if (reported) {
     if (+reported[1] === 18 && +reported[2] >= 6 && safari?.major !== 18) return null;
-    return { major: +reported[1], minor: reported[2] === undefined ? null : +reported[2],
-      patch: reported[3] === undefined ? null : +reported[3] };
+    return { major: +reported[1], minor: reported[2] === undefined ? null : +reported[2] };
   }
-  // Safari on the original 1.x firmware can omit the OS version entirely.
-  // Match actual iPhone1,1 build IDs, not a generic Version/3.0 or a newer Mobile token.
-  if (family === 'iPhone' && safari?.major === 3 && /\(iPhone; (?:U; )?CPU like Mac OS X[;)]/.test(ua) &&
-      firstIPhoneBuild.test(ua)) return { major: 1, minor: null };
   // This is reached only for a mobile profile. Older minor versions of Safari and the OS can differ.
   return safari?.major >= 13 && safari.major <= 18 && /\bMacintosh\b/.test(ua) ? { major: safari.major, minor: null } : null;
 }
@@ -539,7 +491,7 @@ function workgroupTimes(adapter) {
   return pendingWorkgroups;
 }
 
-async function av1Support() {
+async function av1Support(webkit) {
   try {
     const video = globalThis.document?.createElement('video');
     const av1Mp4 = video?.canPlayType(AVC) === 'probably' ? video.canPlayType(AV1_MP4) : null;
@@ -547,8 +499,8 @@ async function av1Support() {
     const playback = { av1Mp4, av1Webm };
     // WebKit's WebM path checks AV1 hardware availability. Require a working
     // control for each container so missing container support isn't a codec result.
-    if (av1Webm === 'probably') return { ...playback, av1: true };
-    if (av1Mp4 === '') return { ...playback, av1: false };
+    if (webkit && av1Webm === 'probably') return { ...playback, av1: true };
+    if (webkit && av1Mp4 === '') return { ...playback, av1: false };
     const media = globalThis.navigator?.mediaCapabilities;
     const info = (av1Mp4 === 'probably' || av1Mp4 === 'maybe') && media?.decodingInfo
       ? await boundedProbe(() => media.decodingInfo({ type: 'file', video: {
@@ -654,7 +606,8 @@ function scrollCadence() {
 // WebKit's iOS WebPage::screenSizeForFingerprintingProtections returns the first
 // fixed size whose width is at least the portrait width, or the largest bucket.
 // Match the public grouping independently of the current CSS layout width.
-const screenBuckets = [[320, 568], [375, 667], [390, 844], [414, 896]];
+const seScreenBucket = [375, 667];
+const screenBuckets = [[320, 568], seScreenBucket, [390, 844], [414, 896]];
 
 function screenBucket(entries, [w, h, dpr], layoutWidth, compatibleOS) {
   if (!Number.isFinite(layoutWidth) || layoutWidth <= 0) return null;
@@ -696,26 +649,29 @@ function screenMatches(entries, [w, h, dpr], bucket, layoutWidth) {
 
 export async function estimateAppleMobile(doc, display, signals, probe, order, family) {
   const ua = signals.userAgent;
-  const safari = safariVersion(ua);
-  const iphoneWebKit = family === 'iPhone' && /\(iPhone;[^)]*\) AppleWebKit\/\d/.test(ua);
-  const mobileSafari = family === 'iPhone' && safari && /\biPhone\b/.test(ua);
+  const iphone = family === 'iPhone';
+  const webkit = /\bAppleWebKit\/[\d.]+/i.test(ua);
   const layout = Array.isArray(signals.layoutViewport) ? signals.layoutViewport : [];
   const [layoutWidth, layoutHeight] = layout;
-  const version = iosVersion(ua, family);
+  const version = iphone ? iPhoneOSVersion(ua) : iPadOSVersion(ua);
   const ios = version?.major ?? null;
-  const maintenance = mobileSafari ? maintenanceChips(version) : null;
-  // Mobile Safari was branded Version/5 on the iOS 4.3 branch.
-  const distribution = mobileSafari && safari.major < 26 && (ios === safari.major || (ios === 4 && safari.major === 5)) &&
-    distributionModels.get(/\bCPU iPhone OS (\d+_\d+(?:_\d+)?) like Mac OS X[;)]/.exec(ua)?.[1]);
-  const compatibleOS = p => !ios || (ios >= p.ios[0] && (!p.ios[1] || ios <= p.ios[1]) &&
-    (ios > p.ios[0] || p.minIOSMinor == null || version.minor == null || version.minor >= p.minIOSMinor));
-  const bucket = family === 'iPhone' && safari?.major >= 26 ? screenBucket(doc.entries, display, layoutWidth, compatibleOS) : null;
+  const maintenance = iphone ? maintenanceChips(version) : null;
+  const distribution = iphone && distributionModels.get(version?.release);
+  const compatibleOS = p => (!p.ios[1] || (ios ?? version?.minimumMajor ?? 0) <= p.ios[1]) &&
+    (!ios || (ios >= p.ios[0] && (ios > p.ios[0] || p.minIOSMinor == null || version.minor == null || version.minor >= p.minIOSMinor)));
+  const [width, height, dpr] = display;
+  const qualifiedLayout = signals.layoutAtUnitScale === true && signals.multipleDisplays !== true;
+  const mayRoundScreen = iphone && webkit && (ios == null || ios >= 26);
+  // A zoomed iPhone 11 can report the same dimensions and width as an SE.
+  const possibleSEBucket = mayRoundScreen && width === 375 && height === 667 && dpr === 2 &&
+    Object.values(doc.entries).some(p => compatibleOS(p) && p.displays.some(([w, h, scale]) => w === width && h !== height && scale === dpr));
+  const bucket = possibleSEBucket ? seScreenBucket : mayRoundScreen ? screenBucket(doc.entries, display, layoutWidth, compatibleOS) : null;
   let matches = screenMatches(doc.entries, display, bucket, layoutWidth);
   const evidence = [bucket ? 'screen-bucket' : 'screen'];
   let conflict = false;
   const versionLabel = version?.minor == null ? ios?.toString() ?? null
     : `${ios}.${version.minor}${(maintenance || distribution) && version.patch != null ? `.${version.patch}` : ''}`;
-  const osObserved = { ios, iosVersion: versionLabel, ...(version?.safariVersion && { safariVersion: version.safariVersion }) };
+  const osObserved = { ios, iosVersion: versionLabel };
   const geometry = bucket ? { screen: display, layoutViewport: [layoutWidth, layoutHeight ?? null] } : {};
   const noMatch = bucket ? { model: null, reason: 'screen-bucket', evidence, observed: { ...osObserved, ...geometry } } : null;
   if (!matches.length) return noMatch;
@@ -727,7 +683,7 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     matches = next;
   }
 
-  if (ios) narrow('ios', compatibleOS, true);
+  if (ios || version?.minimumMajor) narrow('ios', compatibleOS, true);
   if (distribution) narrow('ios-distribution', (_, name) => distribution.has(name), true);
   if (maintenance) narrow('ios-maintenance', p => maintenance.includes(p.chip), true);
   if (!matches.length) return noMatch;
@@ -743,35 +699,25 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   if (legacyGpu) narrow('legacy-gpu', p => !p.chip || legacyIPhoneGPUs.get(legacyGpu).includes(p.chip), true);
   if (!matches.length) return noMatch;
 
-  const legacyGamut = mobileSafari && safari.major >= 10 && safari.major <= 16 && !bucket &&
+  const legacyGamut = iphone && !bucket &&
     signals.multipleDisplays !== true && matches.some(({ profile }) => legacySRGB.test(profile.chip)) &&
     matches.some(({ profile }) => !legacySRGB.test(profile.chip));
   const phoneP3 = legacyGamut ? signals.p3 ?? (probe ? globalThis.matchMedia?.('(color-gamut: p3)')?.matches : null) : null;
   if (phoneP3 === true) narrow('display-p3', p => !legacySRGB.test(p.chip));
   // The iOS 15 branch reads the primary screen's gamut. Require both a
   // working sRGB query and an explicit P3 negative, not an absent media API.
-  const phoneSRGB = phoneP3 === false && maintenance && ios === 15 && safari.major === 15 &&
+  const phoneSRGB = phoneP3 === false && maintenance && ios === 15 && webkit &&
     (signals.srgb ?? (probe ? globalThis.matchMedia?.('(color-gamut: srgb)')?.matches : null)) === true;
   if (phoneSRGB) narrow('display-srgb', p => legacySRGB.test(p.chip));
 
-  const compareASTC = mobileSafari && safari.major >= 15 &&
+  const compareASTC = iphone &&
     matches.some(({ profile }) => preASTCHDR.test(profile.chip)) && matches.some(({ profile }) => knownASTCHDR.test(profile.chip));
   const astcProfile = compareASTC && (signals.astcProfile ?? (probe ? webGLASTCProfile() : null));
   if (astcProfile === 'hdr') narrow('astc-hdr', p => !preASTCHDR.test(p.chip));
-  // Physical Safari 15.1 reports LDR-only even on A15. Only interpret LDR-only
-  // for the Safari 16.5+ legacy cohort after confirming an HDR-capable control.
-  if (astcProfile === 'ldr' && safari.major === 16 && safari.minor >= 5) {
-    narrow('astc-ldr', p => !knownASTCHDR.test(p.chip));
-  }
-
-  // On the measured Safari 15.6 builds, the 13 mini and SE3 advertise ProRes in both
-  // containers; the A14 control does not. This is type support, not a
-  // playback benchmark or a claim about hardware decoding. No inference
-  // from an empty answer; the browser can withhold support.
-  const [width, height, dpr] = display;
-  const proResBuild = ios === 15 && (version.minor === 6 && /\bVersion\/15\.6(?:\.1)? Mobile\/\w+ Safari\//.test(ua) ||
-    version.minor === 7 && (version.patch ?? 0) === 0 && /\bVersion\/15\.6,2 Mobile\/\w+ Safari\//.test(ua));
-  const proResCohort = mobileSafari && proResBuild && !conflict && !chip && astcProfile === 'hdr' &&
+  // LDR alone reflects browser support, not the absence of HDR in the GPU.
+  // Positive ProRes type support corroborates ASTC HDR in these iOS 15 cohorts.
+  const proResOS = ios === 15 && (version.minor === 6 || (version.minor === 7 && (version.patch ?? 0) === 0));
+  const proResCohort = iphone && webkit && proResOS && !conflict && !chip && astcProfile === 'hdr' &&
     width === 375 && ((height === 812 && dpr === 3) || (height === 667 && dpr === 2)) &&
     matches.some(({ profile }) => profile.chip === 'A15') &&
     matches.some(({ profile }) => profile.chip !== 'A15');
@@ -788,32 +734,31 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   }
 
   const varies = trait => matches.some(m => m.profile[trait] === true) && matches.some(m => m.profile[trait] === false);
-  // A frozen iPhone OS token still establishes a lower bound for probing in a WebView.
-  const modernWebKit = /\bAppleWebKit\/\d/i.test(ua) && (ios ??
-    Number(/\bCPU (?:iPhone |iPad )?OS (\d+)/i.exec(ua)?.[1])) >= 17;
   const probeBc = signals.gpuBc == null && new Set(matches.map(({ profile }) => profile.bc ?? null)).size > 1;
   // WebKit exposes subgroups only on Metal 3; its absence can just mean an older browser.
   const probeSubgroups = signals.gpuSubgroups == null && matches.some(({ profile }) => profile.subgroups === false) &&
     matches.some(({ profile }) => profile.subgroups !== false);
   const proLayout = bucket ? bucket[0] === 414 && (layoutWidth === 402 || layoutWidth === 440)
     : layoutWidth === display[0] && ((display[0] === 402 && display[1] === 874) || (display[0] === 440 && display[1] === 956));
-  const canCheckProLayout = mobileSafari && proLayout && display[2] === 3 &&
-    signals.layoutAtUnitScale === true && signals.multipleDisplays !== true && !chip;
-  const canTimeMemory = probe && canCheckProLayout && safari.major === 27;
-  const layout428 = mobileSafari && !conflict && !chip && display[2] === 3 && layoutWidth === 428 &&
-    signals.layoutAtUnitScale === true && signals.multipleDisplays !== true;
-  const standard428 = layout428 && !bucket && display[0] === 428 && display[1] === 926;
-  const timed428 = standard428 &&
-    /\bVersion\/26\.6\.1 Mobile\/\w+ Safari\//.test(ua) && videoCohort428(matches);
-  const graphics = probe && modernWebKit && (probeBc || probeSubgroups || canTimeMemory || timed428) ? mobileGPU() : null;
+  const canTimeMemory = probe && iphone && proLayout && dpr === 3 && qualifiedLayout && !chip &&
+    matches.some(({ profile }) => profile.chip === 'A20 Pro');
+  const videoLayout = iphone && qualifiedLayout && dpr === 3 && !chip && !conflict;
+  const exact390 = videoLayout && !bucket && width === 390 && height === 844 && layoutWidth === width;
+  const exact428 = videoLayout && !bucket && width === 428 && height === 926 && layoutWidth === width;
+  const rounded428 = videoLayout && bucket?.[0] === 414 && layoutWidth === 428;
+  const canCheckVideo = (exact390 || exact428 || rounded428) && matches.some(m => m.profile.chip === 'A14') &&
+    matches.some(m => m.profile.chip === 'A15') && (signals.videoEncode ||
+    (probe && globalThis.VideoEncoder && globalThis.VideoFrame));
+  const canProbeMedia = iphone || (webkit && (ios ?? Number(/\bCPU (?:iPhone |iPad )?OS (\d+)/i.exec(ua)?.[1])) >= 17);
+  const graphics = probe && canProbeMedia && (probeBc || probeSubgroups || canTimeMemory || canCheckVideo) ? mobileGPU() : null;
   const video = typeof signals.av1 === 'boolean' ? { av1: signals.av1 }
-    : probe && modernWebKit && varies('av1') ? av1Support() : null;
+    : probe && canProbeMedia && varies('av1') ? av1Support(webkit) : null;
   // A fast cadence is evidence; 60 Hz or a slow/hidden tab says nothing about the panel.
   const frames = Number.isFinite(signals.refreshHz) && signals.refreshHz > 0
     ? { frameHz: signals.refreshHz, fast: isFast(signals.refreshHz) }
     : probe && varies('fast') ? frameCadence() : null;
   const [adapter, codec, cadence] = await Promise.all([graphics, video, frames]);
-  const gpuBc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc : probeBc || timed428 ? adapter?.bc ?? null : null;
+  const gpuBc = typeof signals.gpuBc === 'boolean' ? signals.gpuBc : probeBc || canCheckVideo ? adapter?.bc ?? null : null;
   const gpuSubgroups = signals.gpuSubgroups === true || (probeSubgroups && adapter?.subgroups === true);
   const av1 = codec?.av1 ?? null;
   // Prefer Metal's capability and positive frame evidence over browser playback
@@ -822,6 +767,15 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   if (gpuSubgroups) narrow('gpu-subgroups', p => p.subgroups !== false);
   if (cadence?.fast) narrow('refresh-rate', p => p.fast !== false);
   if (av1 !== null) narrow('av1', p => p.av1 === null || p.av1 === av1);
+  // No WebGPU is common on older WebKit. Try one small WebGL target only
+  // when the observed width still fits both pre-Apple7 and Apple7+ phones.
+  const preFloatMSAA = p => p.chip === 'A13' || preASTCHDR.test(p.chip);
+  const checkFloatMSAA = possibleSEBucket && !chip && !conflict && layoutWidth === 375 && qualifiedLayout &&
+    matches.some(m => m.layoutMatch && preFloatMSAA(m.profile)) &&
+    matches.some(m => m.layoutMatch && m.profile.chip === 'A15');
+  const rg32fSamples = checkFloatMSAA ? signals.webGLRender?.rg32fSamples ??
+    (probe && globalThis.document?.visibilityState === 'visible' && globalThis.top === globalThis ? webGLRG32FSamples() : null) : null;
+  if (rg32fSamples === 4) narrow('gpu-render-rg32f', p => !preFloatMSAA(p));
   const p3 = family === 'iPad' && (signals.p3 === true || (probe && signals.p3 == null &&
     varies('p3') && globalThis.matchMedia?.('(color-gamut: p3)').matches));
   // A negative may mean the browser or current output doesn't expose P3.
@@ -832,96 +786,61 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     matches = matches.filter(m => m.distance === distance);
   }
   const graphicsMatches = bucket ? matches.filter(match => match.layoutMatch) : matches;
-  const comparableRender = iphoneWebKit && !chip && !conflict &&
-    display[2] === 3 && signals.multipleDisplays !== true && signals.layoutAtUnitScale === true &&
+  const comparableRender = iphone && !chip && !conflict && dpr === 3 && qualifiedLayout &&
     (bucket || layoutWidth === display[0]) && graphicsMatches.length > 1 && graphicsMatches.every(m => m.distance === 0);
-  // The actual 8× resolve is hardware evidence in iPhone WebKit, including
-  // non-Safari browsers. Denormal handling may change in the shader compiler.
-  const compareFP32 = comparableRender && mobileSafari && proLayout && /\bVersion\/27\.2 (?:Mobile\/\w+ )?Safari\//.test(ua) &&
-    graphicsMatches.every(m => m.mode === 'standard' && proLayoutChips.has(m.profile.chip)) &&
-    graphicsMatches.some(m => m.profile.chip === 'A20 Pro') && graphicsMatches.some(m => knownMSAA8.test(m.profile.chip) && m.profile.chip !== 'A20 Pro');
   const afterMSAA8 = graphicsMatches.filter(m => !preMSAA8.test(m.profile.chip));
-  const checkRender = compareFP32 || (comparableRender && afterMSAA8.length <= 2 && afterMSAA8.length < graphicsMatches.length &&
-    afterMSAA8.some(m => knownMSAA8.test(m.profile.chip)));
-  const render = checkRender ? validatedRenderEvidence(signals.webGLRender ??
-    (probe && globalThis.document?.visibilityState === 'visible' && globalThis.top === globalThis
-      ? webGLRenderEvidence(compareFP32) : null), compareFP32) : null;
+  const checkRender = comparableRender && afterMSAA8.length <= 2 && afterMSAA8.length < graphicsMatches.length &&
+    afterMSAA8.some(m => knownMSAA8.test(m.profile.chip));
+  const samples = checkRender ? (signals.webGLRender != null ? signals.webGLRender.samples
+    : probe && globalThis.document?.visibilityState === 'visible' && globalThis.top === globalThis
+      ? withAppleWebGL2(colorSamples) : null) : null;
   // Apple10 introduced 8× MSAA. A 4× report is not evidence against Apple10.
-  if (render?.samples === 8) narrow('gpu-render-msaa', p => !preMSAA8.test(p.chip));
-  if (render?.fp32Subnormals === 'preserved') narrow('gpu-fp32-subnormal', p => p.chip === 'A20 Pro' || !proLayoutChips.has(p.chip));
-  if (render?.fp32Subnormals === 'flushed') narrow('gpu-fp32-subnormal', p => p.chip !== 'A20 Pro');
+  if (samples === 8) narrow('gpu-render-msaa', p => !preMSAA8.test(p.chip));
 
-  let videoEncode;
-  let workgroupBoundary;
-  // On the masked 14 Plus Safari 26.5 capture, BC and a qualified layout
-  // independently established the same three-model cohort as the exact screen.
-  const maskedVideoCohort = bucket?.[0] === 414 && gpuBc === false && evidence.includes('gpu-bc');
-  const videoScreen = bucket ? maskedVideoCohort : display[0] === 428 && display[1] === 926;
-  const videoMatches = bucket ? matches.filter(m => m.layoutMatch) : matches;
-  if (layout428 && videoBuild.test(ua) && videoScreen && !conflict && videoCohort428(videoMatches)) {
-    const observation = signals.videoEncode ?? (probe ? await videoEncodeEvidence() : null);
-    const match = videoPattern(observation?.avcSlices);
-    if (match && observation.hevcIdr === match[2]) {
-      videoEncode = { avcSlices: observation.avcSlices.slice(), hevcIdr: observation.hevcIdr };
-      // The measured encoder pattern is only interpretable inside this cohort.
-      narrow('video-encode', (p, name) => !videoModels.has(name) || p.chip === match[0]);
-    }
-  }
-  // The added build has a positive joint A15 observation only. Do not extend
-  // the older A14 rule or the masked-display rule to this Safari token.
-  const hasWorkgroups = signals.workgroupTimes || (probe && adapter?.hardwareAdapter?.features.has('timestamp-query'));
-  if (timed428 && !conflict && gpuBc === false && hasWorkgroups && videoCohort428(matches)) {
-    const observation = signals.videoEncode ?? (probe ? await videoEncodeEvidence() : null);
-    if (fullA15Video(observation) && workgroupStep(signals.workgroupTimes ??
-        (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null)) === 21) {
-      videoEncode = { avcSlices: observation.avcSlices.slice(), hevcIdr: observation.hevcIdr, hevcSlices: observation.hevcSlices.slice() };
-      workgroupBoundary = 21;
-      narrow('video-encode', p => p.chip === 'A15');
-      evidence.push('gpu-workgroups');
-    }
-  }
-
-  // Only probe measured display cohorts, after cheaper signals, and only
-  // when a positive result would distinguish the lone ProMotion model.
-  const scroll390 = safari?.major >= 26 && display[0] === 390 && display[1] === 844 &&
-    matches.some(m => m.name === 'iPhone 13 Pro');
-  const scroll428 = standard428 && /\bVersion\/17\.6 Mobile\/\w+ Safari\//.test(ua) && videoCohort428(matches) &&
-    matches.some(m => m.name === 'iPhone 13 Pro Max' && m.profile.fast === true);
   let scroll;
-  if (probe && mobileSafari && (scroll390 || scroll428) && !bucket && !conflict && display[2] === 3 &&
-      signals.layoutAtUnitScale === true && layoutWidth === display[0] &&
-      signals.multipleDisplays !== true && signals.refreshHz == null && !cadence?.fast &&
-      matches.length > 2 && matches.every(m => m.distance === 0) &&
-      matches.filter(m => m.profile.fast !== false).length === 1) {
+  async function narrowByScrolling() {
+    if (conflict || signals.refreshHz != null || cadence?.fast || matches.length < 2 ||
+        !matches.every(m => m.distance === 0) || matches.filter(m => m.profile.fast !== false).length !== 1) return;
     scroll = await scrollCadence();
     if (scroll?.fast) narrow('scroll-cadence', p => p.fast !== false);
   }
-  let gpuMemoryTiming;
-  const jointBuild = /\bVersion\/(26\.6\.1|26\.5) Mobile\/\w+ Safari\//.exec(ua)?.[1];
-  if (mobileSafari && jointBuild && !bucket && !conflict && !chip &&
-      display[0] === 390 && display[1] === 844 && display[2] === 3 && layoutWidth === 390 &&
-      signals.layoutAtUnitScale === true && signals.multipleDisplays !== true && gpuBc === false &&
-      hasWorkgroups &&
-      matches.length === models390.size && matches.every(m => m.distance === 0 && m.mode === 'standard' && models390.has(m.name) &&
-        m.profile.chip === (m.name === 'iPhone 12' || m.name === 'iPhone 12 Pro' ? 'A14' : 'A15'))) {
+  // Fast scrolling can settle the 390px cohort before running the encoder.
+  if (probe && exact390 && matches.some(m => m.name === 'iPhone 13 Pro')) await narrowByScrolling();
+
+  let videoEncode;
+  let workgroupBoundary;
+  // A rounded screen can use the 428px cohort only with an independent BC observation.
+  const videoMatches = bucket ? matches.filter(m => m.layoutMatch) : matches;
+  const cohort428 = (exact428 || (rounded428 && evidence.includes('gpu-bc'))) && videoCohort428(videoMatches);
+  const cohort390 = exact390 && matches.length === models390.size &&
+    matches.every(m => m.distance === 0 && m.mode === 'standard' && models390.has(m.name) &&
+      m.profile.chip === (m.name === 'iPhone 12' || m.name === 'iPhone 12 Pro' ? 'A14' : 'A15'));
+  const hasWorkgroups = signals.workgroupTimes || (probe && adapter?.hardwareAdapter?.features.has('timestamp-query'));
+  if ((cohort428 || cohort390) && !conflict && gpuBc === false && hasWorkgroups) {
     const observation = signals.videoEncode ?? (probe ? await videoEncodeEvidence() : null);
-    if (fullA15Video(observation)) {
-      const times = signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null);
-      const step = workgroupStep(times);
-      // Only the 21-step output has been measured on the 26.5 branch.
-      workgroupBoundary = jointBuild === '26.5' && step !== 21 ? null : step;
-      if (workgroupBoundary) {
+    const encodedChip = fullVideoMatch(observation);
+    if (encodedChip) {
+      const step = workgroupStep(signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null));
+      const corroborated = encodedChip === 'A14' ? step === 17 : step === 21 || (cohort390 && step === 17);
+      if (corroborated) {
+        workgroupBoundary = step;
         videoEncode = { avcSlices: observation.avcSlices.slice(), hevcIdr: observation.hevcIdr, hevcSlices: observation.hevcSlices.slice() };
-        narrow('video-encode', p => p.chip === 'A15');
-        // The 13 Pro has no same-build timing capture. It survives both outcomes.
-        narrow('gpu-workgroups', (_, name) => name !== (workgroupBoundary === 17 ? 'iPhone 14' : 'iPhone 13'));
+        narrow('video-encode', (p, name) => p.chip === encodedChip || (rounded428 && !videoModels.has(name)));
+        if (cohort390 && encodedChip === 'A15') {
+          // Neither outcome excludes the 13 Pro.
+          narrow('gpu-workgroups', (_, name) => name !== (step === 17 ? 'iPhone 14' : 'iPhone 13'));
+        } else evidence.push('gpu-workgroups');
       }
     }
   }
+
+  if (probe && exact428 && videoCohort428(matches) && matches.some(m => m.name === 'iPhone 13 Pro Max' && m.profile.fast === true)) {
+    await narrowByScrolling();
+  }
+  let gpuMemoryTiming;
   const timingMatches = canTimeMemory && !conflict && adapter?.bc === true
     ? bucket ? matches.filter(match => match.layoutMatch) : matches : [];
-  // An 8× result can make a pair without resolving A20 Pro. Preserve the existing
-  // timing fallback in that case, but never time a cohort already settled by FP32.
+  // An 8× result can make a pair without resolving A20 Pro.
   if (graphicsMatches.length > 2 && timingMatches.length > 1 && timingMatches.every(({ mode, distance, profile }) =>
       mode === 'standard' && distance === 0 && proLayoutChips.has(profile.chip)) &&
       timingMatches.filter(({ profile }) => profile.chip === 'A20 Pro').length === 1) {
@@ -945,7 +864,8 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     ...(phoneP3 === true && { p3: true }), ...(phoneSRGB && { srgb: true }),
     chip: chip || null, gpuBc, gpuSubgroups: gpuSubgroups ? true : null, av1, av1Mp4: codec?.av1Mp4 ?? null,
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null,
-    ...(scroll && { scrollHz: scroll.rate }), ...(render && { webGLRender: render }),
+    ...(scroll && { scrollHz: scroll.rate }), ...((samples === 4 || samples === 8) && { webGLRender: { samples } }),
+    ...(rg32fSamples === 4 && { webGLRender: { rg32fSamples } }),
     ...(videoEncode && { videoEncode }), ...(workgroupBoundary && { workgroupBoundary }), ...(gpuMemoryTiming && { gpuMemoryTiming }), ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
   if (bucket) {
@@ -953,8 +873,8 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     // The width can distinguish catalog layout modes, but not supply a screen
     // height or resolve a bucket by itself. Require separate hardware evidence.
     const corroborated = chip || evidence.some(key => ['gpu-bc', 'gpu-subgroups', 'refresh-rate',
-      'gpu-render-msaa', 'gpu-fp32-subnormal', 'gpu-memory-timing'].includes(key));
-    if (!conflict && signals.layoutAtUnitScale === true && corroborated) {
+      'gpu-render-msaa', 'gpu-render-rg32f', 'gpu-memory-timing'].includes(key));
+    if (!conflict && qualifiedLayout && corroborated) {
       // On the Duo cover the browser keeps controls beside the page, so the
       // qualified viewport is narrower than the 466px screen. This is a
       // published Safari viewport range, not a reconstruction of screen size.

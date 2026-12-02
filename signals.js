@@ -1,4 +1,5 @@
 const machine = /^(?:iPhone|iPad|iPod|Mac(?:Book(?:Pro|Air)?|mini|Pro|Studio)?|iMac(?:Pro)?|AppleTV|Watch|RealityDevice)\d+,\d+$/i;
+const genericIPhoneName = /^iPhone$/i;
 
 export function safariVersion(ua) {
   // iOS/iPadOS 15.7 shipped this specific punctuation typo. Keep the
@@ -172,7 +173,10 @@ export function identity(s) {
     return { family: appleFamily(native), apple: true, code: native,
       source: s.appleIdentifierSource ?? 'native' };
   }
-  const suppliedName = field(s.modelName);
+  const reportedName = field(s.modelName);
+  // The catalog also calls iPhone1,1 "iPhone"; a bare name does not report that model.
+  const suppliedIPhoneFamily = genericIPhoneName.test(reportedName);
+  const suppliedName = suppliedIPhoneFamily ? null : reportedName;
   if (suppliedName && /^(?:iPhone|iPad|iPod|Mac(?:Book|mini|Studio|Pro|\b)|iMac)/i.test(suppliedName)) {
     if (machine.test(suppliedName)) {
       return { family: appleFamily(suppliedName), apple: true, code: suppliedName,
@@ -196,7 +200,8 @@ export function identity(s) {
     return { family: appleFamily(appCode), apple: true, code: appCode, source: 'app-user-agent' };
   }
   const appName = deviceName(ua);
-  if (appName) {
+  const appIPhoneFamily = genericIPhoneName.test(appName);
+  if (appName && !appIPhoneFamily) {
     if (machine.test(appName)) return { family: appleFamily(appName), apple: true, code: appName, source: 'app-user-agent' };
     return { family: appleFamily(appName), apple: true, modelName: appName, source: 'app-user-agent' };
   }
@@ -217,7 +222,11 @@ export function identity(s) {
   const platforms = { macOS: 'Mac', iOS: 'Apple', Windows: 'Windows', 'Chrome OS': 'ChromeOS', Linux: 'Linux' };
   const hintFamily = Object.prototype.hasOwnProperty.call(platforms, s.platform) ? platforms[s.platform] : null;
   // Linux in a desktop-mode UA can conceal ChromeOS. Other explicit device tokens win.
-  const family = (uaFamily === 'Linux' && hintFamily === 'ChromeOS' ? hintFamily : uaFamily) ?? hintFamily;
+  const detectedFamily = (uaFamily === 'Linux' && hintFamily === 'ChromeOS' ? hintFamily : uaFamily) ?? hintFamily;
+  const iphoneFamilySource = suppliedIPhoneFamily ? s.modelNameSource ?? 'reported' : appIPhoneFamily ? 'app-user-agent' : null;
+  const useIPhoneFamily = iphoneFamilySource && (!detectedFamily || detectedFamily === 'iPhone' || detectedFamily === 'Apple' ||
+    (detectedFamily === 'Mac' && !macOS));
+  const family = useIPhoneFamily ? 'iPhone' : detectedFamily;
   const code = androidModel(s.modelHint);
   if (code && (machine.test(code) || (appleNumber.test(code) && ['Mac', 'Apple', 'iPad', 'iPhone'].includes(family)))) {
     return { family: machine.test(code) ? appleFamily(code) : family, code, apple: true, source: 'client-hints' };
@@ -237,7 +246,8 @@ export function identity(s) {
       return { family, ...reported, source: 'app-user-agent' };
     }
   }
-  return { family, code, source: code ? 'client-hints' : uaFamily ? 'user-agent' : family ? 'client-hints' : null };
+  return { family, code, source: code ? 'client-hints' : useIPhoneFamily ? iphoneFamilySource
+    : uaFamily ? 'user-agent' : family ? 'client-hints' : null };
 }
 
 const appleTypes = new Map(Object.entries({ iPhone: 'phone', iPad: 'tablet', iPod: 'mobile', Mac: 'computer',

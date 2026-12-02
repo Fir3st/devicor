@@ -65,12 +65,10 @@ const legacyRenderer = new Map([
   ['A6', 'PowerVR SGX 543'], ['A7', 'PowerVR G6430'], ['A9', 'PowerVR GT 7600'],
 ]);
 // Modeled, accepted render observations: Apple10+ can complete 8× MSAA.
-// The subnormal outcome is only modeled for the exact Safari 27.2 token
-// and the A19/A20 comparison, not for unmeasured browsers or the Duo.
-function renderObservation(chip, version) {
-  if (Number(version.split('.')[0]) < 26) return null;
+function renderObservation(chip, major) {
+  if (major < 26) return null;
   if (!['A19', 'A19 Pro', 'A20 Pro'].includes(chip)) return null;
-  return { samples: 8, ...(version === '27.2' && { fp32Subnormals: chip === 'A20 Pro' ? 'preserved' : 'flushed' }) };
+  return { samples: 8 };
 }
 const videoCaptures = new Map([
   ['iPhone 12 Pro Max', ['18.5', [5855, 311, 286, 339, 265, 190, 254, 290], 4097]],
@@ -79,6 +77,19 @@ const videoCaptures = new Map([
 ]);
 const totals = { exact: 0, pair: 0, unresolved: 0, wrong: 0 };
 const wrong = [];
+const browserDifferences = [];
+async function replay(input) {
+  const result = await identify(input);
+  if (family === 'iPhone') {
+    for (const browser of ['CriOS/149.0.0.0', 'FxiOS/155.0']) {
+      const variant = await identify({ ...input, userAgent: input.userAgent.replace(/\bVersion\/[^ ]+/, browser) });
+      if (variant.label !== result.label || variant.match !== result.match || variant.model !== result.model) {
+        browserDifferences.push({ browser, input, expected: result.label, actual: variant.label });
+      }
+    }
+  }
+  return result;
+}
 const latestStandard = [];
 const failures = [], neverNarrowed = [];
 const live = family === 'iPhone' ? JSON.parse(readFileSync(new URL('./iphone-live-labels.json', import.meta.url), 'utf8')) : null;
@@ -146,7 +157,7 @@ for (const [model, profile] of Object.entries(entries).sort((a, b) => a[1].relea
           ...(family === 'iPhone' && major >= 10 && major <= 16 ? { p3: /^A(?:1\d|20)(?: Pro)?$/.test(profile.chip), srgb: true } : {}),
           ...(family === 'iPhone' && major >= 16 ? { astcProfile: /^A(?:1[3-9]|20)(?: Pro)?$/.test(profile.chip) ? 'hdr' : 'ldr' } : {}),
           refreshHz: 60 };
-        const webGLRender = family === 'iPhone' && model !== 'iPhone Duo' && renderObservation(profile.chip, safariVersion);
+        const webGLRender = family === 'iPhone' && model !== 'iPhone Duo' && renderObservation(profile.chip, major);
         if (webGLRender) caps.webGLRender = webGLRender;
         const scenarios = [['no-probes', [width, height, dpr], {}], ['capabilities', [width, height, dpr], caps]];
         if (profile.fast) scenarios.push(['fast-cadence', [width, height, dpr], { ...caps, refreshHz: 120 }]);
@@ -163,7 +174,7 @@ for (const [model, profile] of Object.entries(entries).sort((a, b) => a[1].relea
         }
         for (const [scenario, screen, signals] of scenarios) {
           const input = { width: screen[0], height: screen[1], dpr: screen[2], userAgent, ...layout, ...signals };
-          const result = await identify(input);
+          const result = await replay(input);
           const kind = grade(result, model);
           if (gate && (kind === 'wrong' || kind === 'unresolved' || (gate === '--require-single' && kind === 'pair')) &&
               failures.at(-1)?.model !== model) failures.push({ model, scenario, input, label: result.label, kind });
@@ -188,25 +199,27 @@ console.log(`| **Total (${Object.keys(entries).length} models)** | | | ${totals.
   (live ? ` ${Object.keys(live).length} models with retained labels |` : ''));
 console.log(`\nIdentifier names after grouping variants: ${lookupNames.size}; lookup-only: ${lookupOnly.join(', ') || 'none'}; profile-only: ${profileOnly.join(', ') || 'none'}.`);
 if (family === 'iPhone') {
-  console.log('\n## Captured codec observations replayed separately\n');
+  console.log(`\nReplaying with Chrome and Firefox iOS user agents produced ${browserDifferences.length} model or label differences in the synthetic scenarios.`);
+  console.log('\n## Partial codec observations (expected to abstain)\n');
   for (const [model, [safariVersion, avcSlices, hevcIdr]] of videoCaptures) {
     const os = safariVersion === '18.5' ? '18_5' : '18_7';
     const userAgent = `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${safariVersion} Mobile/15E148 Safari/604.1`;
     const input = { userAgent, width: 428, height: 926, dpr: 3, layoutViewport: [428, null], layoutAtUnitScale: true, videoEncode: { avcSlices, hevcIdr } };
-    const result = await identify(input), kind = grade(result, model);
+    const result = await replay(input), kind = grade(result, model);
     console.log(`- ${model}, Safari ${safariVersion}: ${result.label}`);
-    if (kind !== 'exact' && kind !== 'pair') wrong.push({ model, scenario: 'captured codec replay', safariVersion, label: result.label });
-    if (gate === '--require-single' && kind === 'pair' && !failures.some(f => f.model === model)) failures.push({ model, scenario: 'captured codec replay', input, label: result.label, kind });
+    if (kind !== 'unresolved') wrong.push({ model, scenario: 'partial codec replay', safariVersion, label: result.label });
   }
   console.log('\n## Captured joint codec and GPU observations replayed separately\n');
+  console.log('The iPhone 12 Pro replays supply a qualified layout at the recorded 390 px width.\n');
   const captures = JSON.parse(readFileSync(new URL('./iphone-workgroups.json', import.meta.url), 'utf8'));
-  for (const { model, safari, groups, avcSlices, hevcSlices, screen = [390, 844, 3], viewport = [390, 699], gpuBc = false }
-    of captures.filter(row => row.role === '390px joint capture' || row.role === '428px joint capture')) {
+  const jointRoles = new Set(['390px joint capture', '428px joint capture', 'same-build A14 control for 428px', '390px A14 control']);
+  for (const { model, safari, groups, avcSlices, hevcSlices, screen = [390, 844, 3], viewport = [screen[0], null], gpuBc = false }
+    of captures.filter(row => jointRoles.has(row.role))) {
     const userAgent = `Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${safari} Mobile/15E148 Safari/604.1`;
     const [width, height, dpr] = screen;
     const input = { userAgent, width, height, dpr, layoutViewport: viewport, layoutAtUnitScale: true,
       gpuBc, workgroupTimes: groups, videoEncode: { avcSlices, hevcSlices, hevcIdr: hevcSlices[0] } };
-    const result = await identify(input), kind = grade(result, model);
+    const result = await replay(input), kind = grade(result, model);
     console.log(`- ${model}, Safari ${safari}: ${result.label}`);
     if (kind !== 'exact' && kind !== 'pair') wrong.push({ model, scenario: 'joint replay', safari, label: result.label });
     if (gate === '--require-single' && kind === 'pair' && !failures.some(f => f.model === model)) failures.push({ model, scenario: 'joint replay', input, label: result.label, kind });
@@ -215,10 +228,11 @@ if (family === 'iPhone') {
 console.log('\n## Latest modeled iOS, standard mode and 60 fps\n\n| Device | Modeled iOS | Screen | Estimated model or pair |\n| --- | --- | --- | --- |');
 for (const row of latestStandard) console.log(`| ${row.join(' | ')} |`);
 if (wrong.length) console.log('\nWrong shortlists:\n\n```json\n' + JSON.stringify(wrong, null, 2) + '\n```');
+if (browserDifferences.length) console.log('\nBrowser differences:\n\n```json\n' + JSON.stringify(browserDifferences, null, 2) + '\n```');
 console.log(`\nNo correct single or pair in the synthetic scenarios: ${neverNarrowed.join(', ') || 'none'}.`);
 if (gate) {
   console.log(`\n${gate}: ${failures.length} models with at least one failing scenario. First counterexample per failing model:`);
   for (const failure of failures) console.log(JSON.stringify(failure));
 }
 server.close();
-if (failures.length || wrong.length || lookupOnly.length || profileOnly.length) process.exitCode = 1;
+if (failures.length || wrong.length || browserDifferences.length || lookupOnly.length || profileOnly.length) process.exitCode = 1;
