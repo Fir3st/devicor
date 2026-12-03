@@ -520,6 +520,46 @@ for (const [scenario, overrides, expected] of [
 }
 
 const a15Encode = { avcSlices: [5855, 268, 316, 359, 254, 186, 269, 318], hevcIdr: 4110 };
+const noGPUVideoCaptures = {
+  a14: { avcSlices: [5855, 311, 286, 339, 265, 190, 254, 290], hevcIdr: 4097, hevcSlices: [4097, 352, 483, 615, 2139, 292, 382, 1004] },
+  a15: { avcSlices: [5855, 268, 260, 316, 254, 232, 275, 345], hevcIdr: 4110, hevcSlices: [4110, 272, 419, 427, 2098, 231, 294, 553] },
+};
+
+test('physical 428px encoder captures narrow without GPU timing or a Safari token', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const layout = { width: 428, height: 926, dpr: 3, layoutViewport: [428, 745], layoutAtUnitScale: true };
+  for (const [videoEncode, label, model, observedUA] of [
+    [noGPUVideoCaptures.a14, 'iPhone 12 Pro Max', 'iPhone 12 Pro Max', safari(18).replace('Version/18.0', 'Version/18.5')],
+    [noGPUVideoCaptures.a15, 'iPhone 13 Pro Max / iPhone 14 Plus', null, safari(17).replace('Version/17.0', 'Version/17.6')],
+  ]) {
+    for (const userAgent of [observedUA, chromeIPhone, firefoxIPhone]) {
+      const result = await identify({ ...layout, userAgent, videoEncode });
+      assert.equal(result.label, label);
+      assert.equal(result.model, model);
+      assert.equal(result.modelCode, null);
+      assert.ok((result.estimate ?? result.modelDiagnostics).evidence.includes('video-encode'));
+    }
+  }
+});
+
+test('the 428px fallback does not weaken the full signature, layout or GPU vetoes', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const input = { userAgent: firefoxIPhone, width: 428, height: 926, dpr: 3,
+    layoutViewport: [428, 745], layoutAtUnitScale: true, videoEncode: noGPUVideoCaptures.a15 };
+  for (const overrides of [
+    { layoutViewport: [428, 745], layoutAtUnitScale: false }, { multipleDisplays: true },
+    { width: 375, height: 812, layoutViewport: [375, 640] },
+    { width: 414, height: 896 }, { gpuBc: true }, { workgroupTimes: {} },
+    { videoEncode: { ...input.videoEncode, hevcSlices: noGPUVideoCaptures.a14.hevcSlices } },
+    { videoEncode: { ...input.videoEncode, hevcSlices: input.videoEncode.hevcSlices.slice(0, -1) } },
+    { videoEncode: { ...input.videoEncode, avcSlices: [...input.videoEncode.avcSlices.slice(0, -1), 346] } },
+  ]) {
+    const result = await identify({ ...input, ...overrides });
+    assert.equal(result.label, 'iPhone');
+    assert.ok(!result.modelDiagnostics?.evidence.includes('video-encode'));
+  }
+});
+
 test('428px needs the complete A15 codec observation and the 21-workgroup step', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));

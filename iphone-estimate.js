@@ -101,9 +101,11 @@ function colorSamples(gl) {
 const videoPatterns = [
   ['A14', [5855, 311, 286, 339, 265, 190, 254, 290], [
     [4097, 411, 406, 582, 2165, 300, 416, 803],
+    [4097, 352, 483, 615, 2139, 292, 382, 1004],
     [4245, 520, 451, 606, 2216, 334, 450, 894],
   ]],
   ['A15', [5855, 268, 316, 359, 254, 186, 269, 318], [[4110, 268, 415, 423, 1940, 231, 448, 1049]]],
+  ['A15', [5855, 268, 260, 316, 254, 232, 275, 345], [[4110, 272, 419, 427, 2098, 231, 294, 553]]],
 ];
 const videoModels = new Set(['iPhone 12 Pro Max', 'iPhone 13 Pro Max', 'iPhone 14 Plus']);
 const models390 = new Set(['iPhone 12', 'iPhone 12 Pro', 'iPhone 13', 'iPhone 13 Pro', 'iPhone 14']);
@@ -155,6 +157,7 @@ function codedSliceSize(chunk, hevc, key) {
 }
 
 async function observeVideoEncode(doc) {
+  const start = performance.now();
   let encoder, cancelled = false;
   function stop() {
     cancelled = true;
@@ -205,9 +208,9 @@ async function observeVideoEncode(doc) {
   try {
     return await boundedProbe(async () => {
       const avcSlices = await encode(false);
-      if (cancelled || !videoPattern(avcSlices)) return null;
+      if (cancelled || performance.now() - start >= PROBE_MS || !videoPattern(avcSlices)) return null;
       const hevc = await encode(true);
-      return hevc ? { avcSlices, hevcIdr: hevc[0], hevcSlices: hevc } : null;
+      return hevc && performance.now() - start < PROBE_MS ? { avcSlices, hevcIdr: hevc[0], hevcSlices: hevc } : null;
     });
   } finally {
     stop();
@@ -892,13 +895,21 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   const cohort375 = miniVideo && (gpuSubgroups || rg32fSamples === 4) &&
     videoMatches.some(m => m.profile.chip === 'A14') && videoMatches.some(m => m.profile.chip === 'A15') &&
     videoMatches.every(m => m.distance === 0 && videoChips375.get(m.name) === m.profile.chip);
-  if ((cohort428 || cohort390 || cohort375) && !conflict && gpuBc === false && hasWorkgroups) {
-    const observation = signals.videoEncode ?? (probe ? await videoEncodeEvidence() : null);
+  const jointVideo = (cohort428 || cohort390 || cohort375) && gpuBc === false && hasWorkgroups;
+  // Only this exact catalog cohort has no third chip family to exclude. A
+  // missing adapter doesn't identify anything; both encoders must still match.
+  const videoOnly = canCheckVideo && exact428 && cohort428 && !conflict && gpuBc === null && !hasWorkgroups;
+  // Measure in parallel, but keep the exact ProMotion result when available.
+  // The encoder has its own deadline and never waits on the scroll sampler.
+  const fallbackVideo = videoOnly && probe && signals.videoEncode == null ? videoEncodeEvidence() : null;
+  if (videoOnly && probe) await narrowByScrolling();
+  if (!conflict && (jointVideo || (videoOnly && matches.length > 2))) {
+    const observation = signals.videoEncode ?? (videoOnly ? await fallbackVideo : probe ? await videoEncodeEvidence() : null);
     const encodedChip = fullVideoMatch(observation);
     if (encodedChip) {
-      const step = workgroupStep(signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null));
+      const step = jointVideo ? workgroupStep(signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null)) : null;
       const corroborated = encodedChip === 'A14' ? step === 17 : step === 21 || ((cohort390 || cohort375) && step === 17);
-      if (corroborated) {
+      if (corroborated || videoOnly) {
         workgroupBoundary = step;
         videoEncode = { avcSlices: observation.avcSlices.slice(), hevcIdr: observation.hevcIdr, hevcSlices: observation.hevcSlices.slice() };
         narrow('video-encode', (p, name) => p.chip === encodedChip || (rounded428 && !videoModels.has(name)) ||
@@ -909,12 +920,12 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
         } else if (cohort375 && encodedChip === 'A15') {
           // Don't exclude a zoomed Pro Max: the timing controls used standard mode.
           narrow('gpu-workgroups', (_, name) => name !== (step === 17 ? 'iPhone 14 Plus' : 'iPhone 13 mini'));
-        } else evidence.push('gpu-workgroups');
+        } else if (corroborated) evidence.push('gpu-workgroups');
       }
     }
   }
 
-  if (probe && exact428 && videoCohort428(matches) && matches.some(m => m.name === 'iPhone 13 Pro Max' && m.profile.fast === true)) {
+  if (probe && !videoOnly && exact428 && videoCohort428(matches) && matches.some(m => m.name === 'iPhone 13 Pro Max' && m.profile.fast === true)) {
     await narrowByScrolling();
   }
   let gpuWorkgroupBoundary;
