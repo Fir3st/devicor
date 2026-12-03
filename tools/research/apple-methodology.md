@@ -300,6 +300,91 @@ The follow-up to preview.13 adds a narrow 375 px codec/GPU path with positive Ap
 
 **Non-GPU lead for the 12 mini:** Preview.13 on physical iOS 17.6.1 still showed `iPhone`, with no WebGPU. Rotating that unit to landscape produced `50 px` safe areas on both sides and `21 px` at the bottom. With a temporary `viewport-fit=cover` the viewport grew from 712 to 762 px wide while the reported hardware screen stayed `375 × 812 @ 3` (still portrait-ordered). The added 50 px is a candidate control for the cutout-related layout effect, not a measured 11 Pro/mini classifier. Native [12 mini simulator measurements](https://bestlatestapps.com/tools/apple-device-screen-sizes/iphone-12-mini/) corroborate the side inset, but both mini models may share it. This route needs physical landscape and the same page in standard and Display Zoom modes; it cannot yet replace the portrait detector or distinguish 12 mini from 13 mini. The 11 Pro was not offered in this real-device inventory.
 
+### Reversible viewport experiment (2026-12-03)
+
+The [lab](iphone-lab.html) now has a manually started **Measure reversible viewport change** action. It changes one page setting (`viewport-fit=auto → cover → auto`) and reads both layout and visual viewport geometry. A result qualifies only in landscape with the same orientation, screen report and 1× scale throughout, and with an unchanged baseline afterward. It restores the original meta tag on success, interruption or error. This measures a response of the browser and display together, not a physical notch dimension. The operation reads no device identifier and its logic does not read the UA.
+
+Ran the local lab function through Web Inspector on the public demo page on three physical devices, once each at the +90° orientation. No browser settings or Display Zoom setting were changed. The original viewport meta tag was restored on all three devices.
+
+| Model | Actual Safari | Reported portrait screen | Landscape widths A → B → A | Visual scale A → B → A | Interpretation |
+| --- | --- | --- | --- | --- | --- |
+| iPhone 12 mini | 17.6 (iOS 17.6.1) | 375 × 812 @ 3 | 712 → 762 → 712 | 1 → 1 → 1 | Qualifying +50 px |
+| iPhone 12 Pro Max | 18.5 | 428 × 926 @ 3 | 832 → 879 → 832 | 1 → 1 → 1 | Qualifying +47 px, **not** a zoomed Max control |
+| iPhone 13 mini | 27.0.1 | 375 × 812 @ 3 | 712 → 762 → 712 | 1 → 1.140449 → 1 | Rejected: the same nominal delta as 12 mini came with a change in visual scale |
+
+The 13 mini is a counterexample to taking the width difference alone as model evidence. Do not normalize its different scale after inspecting these outcomes: first repeat the same A/B/A experiment in both landscape directions and multiple browsers on the same handset. Admission into the detector would also require testing a 12 Pro Max **in Display Zoom**, a 13 Pro Max, and an 11 Pro in the same CSS-width collision. No model rule was added.
+
+### Next experiments without release gates
+
+1. **Intervene on encoder structure rather than match byte lengths.** For the A13/A14/A15 cohort, try controlled pairs of synthetic precision/chroma inputs (e.g. 8-bit 4:2:0 control and 10-bit 4:2:0 test). Accept a positive outcome only if the parsed output really preserves the requested format and an actual decode/readback verifies distinguishable fine steps, not just if configuration succeeded. Cameras and timings are unnecessary. This is a feasibility study: optional WebCodecs could be missing, a software path could pass, or all three chips might behave alike. Test a software control and hold out at least one device/browser combination before drawing a chip conclusion.
+2. **Ask one useful physical question when browser evidence ties.** Choose the smallest verified hardware distinction among the *remaining* candidates (e.g. two rear cameras vs. three on a mini/Pro Max pair); leave “not sure” as a valid outcome. Record the answer as user-confirmed evidence, separate from automatic estimates. If the remaining devices have the same externally visible traits, use the existing Settings model-number lookup instead of a misleading question or more probes. This is an opt-in fallback, not a change to `detectDevice()`.
+
+For all three approaches make the observed operation, its control, and its repeatability the acceptance conditions. Collect operating-system version and browser build as test metadata only. Hold out a browser build and an entire physical unit when evaluating a proposed signal; score wrong model, correct shortlist and abstention separately so an update that hides the capability cannot silently turn into a different model.
+
+### HEVC bit-depth round trip (2026-12-03)
+
+**Verify video bit depth** in the [lab](iphone-lab.html) encodes one synthetic 256×64 key frame per trial, reads chroma format and bit depth from the HEVC configuration record, then decodes and reads the luma plane. The 8-bit Main control checks four coarse bars; the 8-bit input with Main10 requested checks for silent format fallback. Only a verified 10-bit input and matching 10-bit decoded output can demonstrate preservation of the two fine luma pairs inside 8-bit bins. Full-range output is checked against the converted coarse bars, but is not accepted as fine-bit proof. Both acceleration preferences are tested; the hint does not prove which implementation ran. No camera, browser version gate, or automatic detector probe is involved.
+
+On physical phones, **both preferences** gave the following results. Codec configuration claimed support for both Main and Main10 on all four phones, even though no browser accepted the raw `I420P10` frame.
+
+| Model | Safari | 8-bit control | 8-bit input, Main10 requested | 10-bit input |
+| --- | --- | --- | --- | --- |
+| iPhone 11 (A13 control, not 11 Pro) | 18.0 | Main 8-bit; limited-range samples marked full range, so coarse check rejected | Main 8-bit | Constructor `TypeError` |
+| iPhone 12 mini (A14) | 17.6 | Main 8-bit; coarse bars verified | Main 8-bit | Constructor `TypeError` |
+| iPhone 13 Pro Max (A15) | 17.6 | Main 8-bit; coarse bars verified | Main 8-bit | Constructor `TypeError` |
+| iPhone 13 mini (A15) | 27.0.1 | Main 8-bit; coarse bars verified after expected range conversion | Main 8-bit | Constructor `TypeError` |
+
+Independent **offline software control**: lossless FFmpeg/libx265 Main 10, verified as `yuv420p10le` by ffprobe, preserved `256/259` and `576/579`. A second Main 10 encode fed the same bars after erasing their low bits returned `256/256` and `576/576`, and correctly failed fine verification despite its 10-bit format. This proves the readback criterion distinguishes the cases, not that WebCodecs exposes the same path. The identical 17.6 results on the 12 mini and 13 Pro Max rule out this direct WebCodecs route for that pair; do not treat a constructor rejection as evidence about hardware.
+
+**Decoded-frame control.** The new **Transcode known 8-bit and 10-bit clips** lab action passes the decoded `VideoFrame` directly to the encoder, bypassing the raw frame constructor. The embedded Annex B fixtures were made from the same luma bars using FFmpeg/libx265 at QP 1, with BT.709 limited range, neutral chroma, and SEI removed. Independent FFmpeg readback verified both Main 10 fine pairs in the supplied clip. It is not a claim that the entire clip is lossless. The lab records the input frame's exposed readback depth independently of the depth of the source file and the re-encoded bitstream.
+
+| Physical device | Safari | 8-bit clip control | Main 10 clip: exposed decoded frame → re-encoded depth |
+| --- | --- | --- | --- |
+| iPhone 12 mini | 17.6 | Verified coarse bars | `I420` (8-bit) → 8-bit |
+| iPhone 13 Pro Max | 17.6 | Verified coarse bars | `I420` (8-bit) → 8-bit |
+| iPhone 13 mini | 27.0.1 | Verified coarse bars | `NV12` (8-bit) → 8-bit |
+
+Both acceleration preferences gave the same result on each device. The newer browser's fractional bar averages (e.g. 149 and 149.75) come from averaging 8-bit pixels, not evidence of 10-bit pixels. The two same-build phones also returned identical 8-bit transcode samples. The native-frame route recovered an executable workload, not a model discriminator. These results establish what WebCodecs exposed and wrote, not the native decoder's internal bit depth. Desktop Chromium also passed the 8-bit control with the hardware preference but did not complete the Main 10 transcode; that is a browser-path control, not an iPhone observation.
+
+**Geometry controls:** The 12 mini again gave `712 → 762 → 712` at +90° and 1×. The 13 Pro Max on the same Safari version gave `832 → 879 → 832` at +90° and 1× in standard mode, matching the prior standard 12 Pro Max. The 13 mini sample again failed, this time because the layout was still 762 px after the two-frame wait in the final `auto` phase; a later read showed 712 px at 1× with the original meta tag restored. The remote rotate control alternated between portrait and +90° in the positions tested. There was still no 11 Pro, opposite landscape sample, matched second browser, or verified Display Zoom control.
+
+**Live 13 mini check, not a replay:** On Safari 27.0.1 at `375 × 812 @ 3`, the initial public preview.14 demo reported `iPhone`. Three subsequent calls to the published `detectDevice()` returned `iPhone 13 Pro Max / iPhone 13 mini` in 277, 258, and 254 ms. They observed 4× `RG32F`, the complete A15 codec vectors, and workgroup boundary 17. This confirms the existing pair on a physical run but does not establish first-load reliability; leave the production thresholds unchanged. The physical 12 mini still showed generic `iPhone`.
+
+The next 13 mini session reproduced the initial generic label. The first run already reported negative BC and AV1 plus verified 4× `RG32F`, but lacked both the codec result and workgroup step. **Run again** on the same demo then reported both and returned the pair. Those diagnostics do not distinguish a failed codec probe from a failed subsequent workgroup probe, so changing a particular deadline would be premature.
+
+**First-load failure isolated.** Web Inspector startup instrumentation on the physical 13 mini (Safari 27.0.1) observed both encoders flushing successfully on a generic-label reload, followed by device setup, pipeline compilation and GPU readback in 39 ms. Reaching the GPU sweep also requires a known full codec signature. A later generic-label reload captured these paired timing ratios (`17/16`, `21/20`): `1.905/1.002`, `1.566/1.224`, `1.332/1.000`. Only the first round met the existing ranges, so the detector correctly abstained. The raw sample dispersion, not an expired deadline or a codec rejection, accounts for that failure. It also occurred on a repeat navigation, so it is not exclusive to the first page load.
+
+The local detector now runs five alternating workgroup rounds and requires three consistent rounds, still rejecting any clear opposite step or incomplete readback. The ratio ranges, 180 ms deadline, codec and layout controls, and the separate shared-memory pressure experiment are unchanged. Older three-round captures still replay with their original two-of-three rule. This adds eight small GPU dispatches when the codec corroboration qualifies, not to all detection runs.
+
+On that physical 13 mini, the working-tree code returned the correct pair in 10 of 12 live API calls, with two abstentions and no incorrect labels. Measured end-to-end time was 265–291 ms, with 27–38 ms for the GPU probe. In one of the correct calls only one of the first three rounds met the ranges, but both added rounds agreed. The regression test replays those captured GPU values together with the previously captured codec/layout evidence. These are one-handset API results after the page loaded; an instrumented automatic reload also returned the pair once, but local override MIME errors prevented a reliable repeated first-load comparison. No Chrome/Firefox or second physical model measurement was done for this change.
+
+**Fresh-document comparison.** On physical iPhone 13 mini (Safari 27.0.1) and 14 Plus (Safari 26.5), an alternating test started live detection automatically in a new secure, same-origin `blob:` document for each trial, with the original screen and unit-scale portrait layout. Each device ran the published three-round detector and the local five-round detector six times each in the same Safari session. This tests startup per document, not a fresh browser process or a clean cache. Counts below are correct pairs versus total trials; all other trials returned generic `iPhone`, with no wrong pair.
+
+| Physical device | Three rounds | Five rounds | Detector time (ms), three → five |
+| --- | ---: | ---: | --- |
+| iPhone 13 mini | 4/6 | 3/6 | 198–424 → 224–247 |
+| iPhone 14 Plus | 2/6 | 3/6 | 240–701 → 232–960 |
+| Combined | 6/12 | 6/12 | — |
+
+In a separate instrumented 14 Plus run, both encoders flushed and GPU readback finished by 214 ms, but the result still abstained: native scroll started at 216 ms and detection finished at 682 ms. The scroll fallback, not the GPU deadline, accounted for most of that run's delay. The five-round candidate also returned the correct 14 Plus pair in 12 subsequent fresh documents in a warmed session (213–253 ms); this separate run had no concurrent three-round comparison. The controlled sample does not show a net startup gain for unconditional five-round sampling. Keep it unpublished as an experiment; the next comparison should test more samples only after the initial three fail to agree, without changing the existing vetoes or the total GPU time budget.
+
+### ProRes functional challenge without WebGPU
+
+The [lab](iphone-lab.html) **Verify ProRes playback pixels** action loads two silent 128×64 single-frame QuickTime clips from local blob URLs and reads the pixel at the center of each quadrant from a paused video. Both clips show the same asymmetric pattern: input limited-range BT.709 luma `40/200/100/230` with neutral chroma. The H.264 control is constrained baseline (`libx264`, `yuv420p`); the other clip is ProRes 422 standard (`prores_ks` profile 2, `yuv422p10le`). FFmpeg generates the fixtures and independently confirms their pixel values. The test uses neither WebGPU nor WebCodecs, does not call `play()`, and requires four opaque pixels in the right positions. MIME type hints are recorded but do not determine the result. On iPhone 12 mini / Safari 17.6, immediate H.264 readback after `loadeddata` could still be transparent; waiting through a paint separated real pixels from that transient condition in three repeats.
+
+| Physical device | Actual Safari | H.264 pixels | ProRes 422 pixels |
+| --- | --- | ---: | ---: |
+| iPhone 11 (A13 control, not 11 Pro) | 15.4 | 3/3 | 0/3 |
+| iPhone 12 mini | 15.6.1 | 3/3 | 0/3 |
+| iPhone 13 mini | 15.6.1 | 3/3 | 3/3 |
+| iPhone 12 Pro | 26.6.1 | 3/3 | 0/3 |
+| iPhone 14 Plus | 26.6.1 | 3/3 | 3/3 |
+| iPhone 13 mini | 27.0.1 | 2/2 | 2/2 |
+
+These are live reads on physical phones, including two same-Safari A14/A15 comparisons. The results show a functional A14/A15 difference in the measured combinations, not a general hardware decoder guarantee. Desktop Chromium passed H.264 despite an empty QuickTime type hint and rejected the ProRes 422 file. An exploratory 4444 XQ clip was discarded after offline validation found a malformed embedded copy; its trials do not establish anything about Safari's XQ playback.
+
+At `375 × 812 @ 3`, even a confirmed A15 leaves `iPhone 13 mini`, `iPhone 13 Pro Max`, and `iPhone 14 Plus` in the catalog. A negative result leaves the A13/A14 overlap intact and is not evidence for the 12 mini. Do not feed either result into automatic matching until there is an independent way to resolve the remaining collision. Measure the H.264/422 pair on the 13 Pro Max in the actual zoomed 375 px mode and on the same phones in another browser to test portability without treating the UA as evidence.
+
 - **14 Plus on Safari `26.6.1`:** Stock Safari reported `428 × 926 @ 3`, a `428 × 781` viewport and an Apple adapter with BC absent and timestamps available. The lab recorded the full A15 vectors from the 390 px method and a verified 21-workgroup step. The working-tree demo then changed from `iPhone` to `iPhone 13 Pro Max / iPhone 14 Plus`; its **Signals** showed BC absent, the codec evidence and the step at 21. The demo run took 318 ms including catalog and other checks. This build requires the complete vectors **and** step 21 in the exact standard 428 px cohort. It does not interpret the older A14 vectors on this token, or use this result on a bucketed screen. The 12 Pro Max reference is Safari 18.5, not a same-build control.
 - **13 Pro Max on Safari `17.6` (iOS `17.6.1`):** The detector's native-scroll workload measured 120 updates/s in the lab at `428 × 926 @ 3`. The working-tree demo changed from `iPhone` to `iPhone 13 Pro Max` and its **Signals** showed 60 page fps but 124 scroll updates/s. The full demo took 776 ms. A 60 Hz iPhone 12 mini on the same Safari token measured 61 scroll updates/s; it is a timing control, not a 428 px display control. The rule requires the exact 428 px standard cohort and positive fast scroll; slow or unobserved scroll does not exclude it. The fast and slow outcomes have separate `detect()` regression cases.
 

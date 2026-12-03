@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:">
 <link rel="icon" href="data:,">
 <title>Devicor · Safari hardware lab</title>
 <style>
@@ -27,6 +27,9 @@
     <button id="group-sweep" type="button">Measure GPU parallelism</button>
     <button id="memory-pressure" type="button">Compare GPU shared-memory pressure</button>
     <button id="encoder-work" type="button">Compare synthetic video encodes</button>
+    <button id="video-precision" type="button">Verify video bit depth</button>
+    <button id="video-transcode" type="button">Transcode known 8-bit and 10-bit clips</button>
+    <button id="video-decode" type="button">Verify ProRes playback pixels</button>
   </section>
   <section>
     <h2>2. Display cadence</h2>
@@ -36,7 +39,12 @@
     <div id="scroller" role="region" aria-label="Scroll test area" tabindex="0"><ol></ol></div>
   </section>
   <section>
-    <h2>3. Results</h2>
+    <h2>3. Display cutout geometry</h2>
+    <p>Rotate the phone to landscape, leave it at 1× page scale, and run the test. Then turn it to the other landscape side and repeat. The test briefly changes how the page fits the display, not the phone's settings.</p>
+    <button id="cutout-geometry" type="button">Measure reversible viewport change</button>
+  </section>
+  <section>
+    <h2>4. Results</h2>
     <p id="status" role="status">Ready.</p>
     <label for="report">Copy this JSON with the known model and iOS version in your message.</label>
     <textarea id="report" readonly spellcheck="false" wrap="off" rows="12"></textarea>
@@ -62,6 +70,65 @@
       Promise.resolve().then(operation).catch(error => ({ error: error.name })),
       new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'timeout' }), ms); }),
     ]).finally(() => clearTimeout(timer));
+  }
+
+  async function cutoutGeometry() {
+    const meta = document.querySelectorAll('meta[name="viewport"]');
+    if (top !== self || document.visibilityState !== 'visible' || meta.length !== 1 ||
+        !CSS.supports('padding-left', 'env(safe-area-inset-left, 0px)') || !globalThis.visualViewport) {
+      return { skipped: 'Requires a visible top-level page with a viewport meta tag and CSS safe areas' };
+    }
+    const landscape = matchMedia('(orientation: landscape)');
+    if (!landscape.matches) return { skipped: 'Rotate the phone to landscape first' };
+
+    const element = document.createElement('span');
+    element.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;' +
+      'padding:env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px)';
+    const original = meta[0].content;
+    const base = original.split(',').filter(part => !/^\s*viewport-fit\s*=/i.test(part)).join(',');
+    const read = () => {
+      const css = getComputedStyle(element);
+      return {
+        landscape: landscape.matches, angle: globalThis.orientation ?? screen.orientation?.angle ?? null,
+        screen: [screen.width, screen.height, devicePixelRatio], layout: [innerWidth, innerHeight],
+        viewport: [visualViewport.width, visualViewport.height, visualViewport.scale],
+        insets: [css.paddingTop, css.paddingRight, css.paddingBottom, css.paddingLeft].map(parseFloat),
+      };
+    };
+    // Let both layout and visual viewport settle. Abort on visibility loss and
+    // cancel the pending callback so no delayed sample can mutate the page.
+    let frame, timer, cancel;
+    const settled = () => new Promise(resolve => {
+      cancel = () => resolve(null);
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => resolve(true)); });
+      timer = setTimeout(cancel, 250);
+    }).finally(() => { clearTimeout(timer); cancelAnimationFrame(frame); });
+    const hide = () => cancel?.();
+    document.addEventListener('visibilitychange', hide, { once: true });
+    document.body.append(element);
+    const snapshots = [];
+    try {
+      for (const fit of ['auto', 'cover', 'auto']) {
+        if (document.visibilityState !== 'visible') return { skipped: 'Page not visible' };
+        meta[0].content = `${base}, viewport-fit=${fit}`;
+        if (!await settled()) return { skipped: 'Viewport sample interrupted' };
+        snapshots.push(read());
+      }
+      const [before, cover, after] = snapshots;
+      if (!snapshots.every(s => s.landscape && s.angle === before.angle && s.screen.every((n, i) => n === before.screen[i]) &&
+          Math.abs(s.viewport[2] - 1) <= .001 && Math.abs(s.layout[0] - s.viewport[0]) <= 1) ||
+          [0, 1].some(i => Math.abs(before.layout[i] - after.layout[i]) > 1 || Math.abs(before.viewport[i] - after.viewport[i]) > 1) ||
+          before.insets.some((n, i) => !Number.isFinite(n) || n !== after.insets[i]) || !cover.insets.every(Number.isFinite)) {
+        return { skipped: 'Orientation, scale or baseline layout changed', snapshots };
+      }
+      const widthDelta = cover.layout[0] - before.layout[0];
+      return { snapshots, widthDelta, ...(widthDelta > 0 && Math.abs(widthDelta - (cover.viewport[0] - before.viewport[0])) <= 1
+        ? {} : { skipped: 'No consistent positive viewport change' }) };
+    } finally {
+      document.removeEventListener('visibilitychange', hide);
+      meta[0].content = original;
+      element.remove();
+    }
   }
 
   async function gpuInfo() {
@@ -479,6 +546,266 @@
     return { rows };
   }
 
+  // Four wide bars span the normal luma range. In the 10-bit trial, two
+  // additional pairs differ only in the two bits that an 8-bit input loses.
+  const precisionWidth = 256, precisionHeight = 64;
+  const coarseLuma = [32, 80, 144, 208];
+  const fineLuma = [256, 259, 576, 579];
+  // Single 256×64 key frames with VPS/SPS/PPS (Annex B), verified offline.
+  // Keep the decoded VideoFrame native rather than recreating it from bytes.
+  const precisionClips = {
+    8: { codec: 'hev1.1.6.L30.B0', data: 'AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQEBYAAAAwCQAAADAAADAB6gCAgQWWVmkkyuagQEAggAAAMACAAAAwDIQAAAAAFEAcFxoRIAAAEoAa8GuGQwRJ/6CLr//IHws+BtRJmjb8Ekv0fOr/A2MxYZd/oFeUs8b+YsLYoXf3If1qXb7oW0uA==' },
+    10: { codec: 'hev1.2.4.L30.B0', data: 'AAAAAUABDAH//wIgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQECIAAAAwCQAAADAAADAB6gCAgQTZZWaSTK5qBAQCCAAAADAIAAAAyEAAAAAUQBwXGhEgAAASgBrwa4ZDWIZ/71cfwGx/2ibQn0TO7Mr+IIjdnf6IRbfE4AN/6q3jK3E8xe5+F/glvJKT9uh0A=' },
+  };
+
+  function verifyVideoLuma(values, depth, fullRange, tenBitInput = false) {
+    const scale = 2 ** (depth - 8);
+    const expected = value => fullRange ? (value - 16) * (2 ** depth - 1) / 219 : value * scale;
+    const coarseVerified = typeof fullRange === 'boolean' &&
+      coarseLuma.every((value, i) => Math.abs(values[i] - expected(value)) <= 2 * scale);
+    // A range conversion can itself change or invent low bits. Require the
+    // original limited range for the sub-8-bit comparison.
+    const fineVerified = tenBitInput && depth === 10 && fullRange === false && coarseVerified &&
+      fineLuma.every((value, i) => Math.abs(values[i + 4] - value) <= 0.5);
+    return { coarseVerified, fineVerified };
+  }
+
+  async function videoLuma(frame, depth, count) {
+    const format = depth === 10 ? 'I420P10' : 'I420';
+    // NV12 interleaves chroma but still has the same 8-bit luma plane.
+    if (frame.format !== format && !(depth === 8 && frame.format === 'NV12')) return null;
+    const rect = frame.visibleRect;
+    if (rect.width !== precisionWidth || rect.height !== precisionHeight) return null;
+    // Let copyTo describe the actual row stride; a decoded frame may be padded.
+    const bytes = new Uint8Array(frame.allocationSize());
+    const [luma] = await frame.copyTo(bytes);
+    const view = new DataView(bytes.buffer);
+    const step = precisionWidth / count;
+    return Array.from({ length: count }, (_, bar) => {
+      let sum = 0;
+      for (let y = 24; y < 40; y++) {
+        for (let x = bar * step + step / 2 - 4; x < bar * step + step / 2 + 4; x++) {
+          const row = luma.offset + y * luma.stride;
+          sum += depth === 10 ? view.getUint16(row + 2 * x, true) : bytes[row + x];
+        }
+      }
+      return sum / 128;
+    });
+  }
+
+  async function videoPrecisionTrial(inputDepth, requestedDepth, hardwareAcceleration, source = 'raw') {
+    const codec = requestedDepth === 10 ? 'hvc1.2.4.L93.B0' : 'hvc1.1.6.L93.B0';
+    const tenBitInput = inputDepth === 10;
+    const width = precisionWidth, height = precisionHeight;
+    const inputLuma = tenBitInput ? [...coarseLuma.map(value => value * 4), ...fineLuma] : coarseLuma;
+    const report = { inputDepth, requestedDepth, hardwareAcceleration, source };
+    let stage = 'config', encoder, decoder, input, decoded, stopped = false;
+    const stop = () => {
+      stopped = true;
+      if (encoder && encoder.state !== 'closed') encoder.close();
+      if (decoder && decoder.state !== 'closed') decoder.close();
+      input?.close();
+      decoded?.close();
+    };
+    async function decodeFrame(config, chunk) {
+      let failure, count = 0;
+      decoder = new VideoDecoder({
+        output(frame) { count++; decoded?.close(); decoded = frame; },
+        error(error) { failure = error.name; },
+      });
+      try {
+        decoder.configure({ ...config, hardwareAcceleration });
+        decoder.decode(chunk);
+        await decoder.flush();
+        if (stopped) return null;
+        if (failure || count !== 1 || decoded?.timestamp !== chunk.timestamp) {
+          throw new DOMException('Incomplete HEVC decode', failure ?? 'DataError');
+        }
+        const frame = decoded;
+        decoded = null;
+        return frame;
+      } finally {
+        if (decoder.state !== 'closed') decoder.close();
+      }
+    }
+    document.addEventListener('visibilitychange', stop, { once: true });
+    try {
+      return await bounded(async () => {
+        try {
+          const config = { codec, width, height, bitrate: 4_000_000, framerate: 30,
+            latencyMode: 'quality', hardwareAcceleration, hevc: { format: 'hevc' } };
+          report.advertised = (await VideoEncoder.isConfigSupported(config)).supported;
+          if (stopped) return { ...report, interrupted: true };
+          if (source === 'decoded') {
+            stage = 'source-decode';
+            const clip = precisionClips[inputDepth];
+            const data = Uint8Array.from(atob(clip.data), char => char.charCodeAt(0));
+            input = await decodeFrame({ codec: clip.codec, codedWidth: width, codedHeight: height },
+              new EncodedVideoChunk({ type: 'key', timestamp: 0, data }));
+            if (stopped) { input?.close(); return { ...report, interrupted: true }; }
+          } else {
+            stage = 'input';
+            const samples = width * height;
+            const bytes = new Uint8Array(samples * (tenBitInput ? 3 : 1.5)).fill(tenBitInput ? 0 : 128);
+            const view = new DataView(bytes.buffer);
+            const barWidth = width / inputLuma.length;
+            for (let i = 0; i < samples; i++) {
+              const value = inputLuma[Math.floor((i % width) / barWidth)];
+              if (tenBitInput) view.setUint16(2 * i, value, true);
+              else bytes[i] = value;
+            }
+            if (tenBitInput) for (let i = samples; i < samples * 1.5; i++) view.setUint16(2 * i, 512, true);
+            input = new VideoFrame(bytes, { format: tenBitInput ? 'I420P10' : 'I420', codedWidth: width,
+              codedHeight: height, timestamp: 0, colorSpace: { fullRange: false, primaries: 'bt709', transfer: 'bt709', matrix: 'bt709' } });
+          }
+          stage = 'input-readback';
+          report.inputFormat = input.format;
+          report.inputFullRange = input.colorSpace.fullRange;
+          report.inputLuma = await videoLuma(input, inputDepth, inputLuma.length);
+          if (stopped) return { ...report, interrupted: true };
+          report.inputReadbackDepth = report.inputLuma ? inputDepth : null;
+          if (source === 'decoded' && tenBitInput && !report.inputLuma) {
+            // Observe an exposed downconversion without rebuilding the frame.
+            report.inputLuma = await videoLuma(input, 8, inputLuma.length);
+            report.inputReadbackDepth = report.inputLuma ? 8 : null;
+            if (stopped) return { ...report, interrupted: true };
+          }
+          if (source === 'raw' && (report.inputFullRange !== false || !report.inputLuma?.every((value, i) => value === inputLuma[i]))) {
+            return { ...report, stage, error: 'unverified input' };
+          }
+
+          stage = 'encode';
+          let accessUnit, decoderConfig, failure, count = 0;
+          encoder = new VideoEncoder({
+            output(chunk, metadata) { count++; accessUnit = chunk; decoderConfig = metadata?.decoderConfig; },
+            error(error) { failure = error.name; },
+          });
+          encoder.configure(config);
+          encoder.encode(input, { keyFrame: true });
+          input.close();
+          input = null;
+          await encoder.flush();
+          if (stopped) return { ...report, interrupted: true };
+          encoder.close();
+          const header = new Uint8Array(decoderConfig?.description ?? 0);
+          if (failure || count !== 1 || accessUnit?.type !== 'key' || header[0] !== 1 || header.length < 23) {
+            return { ...report, stage, error: failure ?? 'missing key frame or HEVC configuration record' };
+          }
+          // ISO/IEC 14496-15 HEVCDecoderConfigurationRecord: chromaFormat,
+          // bitDepthLumaMinus8 and bitDepthChromaMinus8 are independent of profile ID.
+          report.output = { profile: header[1] & 31, chroma: header[16] & 3,
+            depth: (header[17] & 7) + 8, chromaDepth: (header[18] & 7) + 8 };
+          const depth = report.output.depth;
+          if (![8, 10].includes(depth) || report.output.chroma !== 1 || report.output.chromaDepth !== depth) {
+            return { ...report, stage, error: 'unexpected output pixel format' };
+          }
+
+          stage = 'decode';
+          decoded = await decodeFrame(decoderConfig, accessUnit);
+          if (stopped) { decoded?.close(); return { ...report, interrupted: true }; }
+          stage = 'readback';
+          report.decodedFormat = decoded.format;
+          report.decodedFullRange = decoded.colorSpace.fullRange;
+          report.decodedLuma = await videoLuma(decoded, depth, inputLuma.length);
+          if (stopped) return { ...report, interrupted: true };
+          if (!report.decodedLuma) return { ...report, stage, error: 'no matching planar readback' };
+          return { ...report, ...verifyVideoLuma(report.decodedLuma, depth, report.decodedFullRange, tenBitInput) };
+        } catch (error) {
+          return stopped ? { ...report, interrupted: true } : { ...report, stage, error: error.name };
+        }
+      }, 750).then(result => result.error === 'timeout' ? { ...report, stage, error: 'timeout' } : result);
+    } finally {
+      document.removeEventListener('visibilitychange', stop);
+      stop();
+    }
+  }
+
+  async function videoPrecision(source = 'raw') {
+    if (!globalThis.VideoEncoder || !globalThis.VideoDecoder || !globalThis.VideoFrame) return { skipped: 'No WebCodecs video pipeline' };
+    const trials = [];
+    // The raw 8 → Main10 request exposes fallback; the native path starts
+    // with an already verified bitstream at each requested depth.
+    const configurations = source === 'decoded' ? [[8, 8], [10, 10]] : [[8, 8], [8, 10], [10, 10]];
+    for (const hardwareAcceleration of ['prefer-hardware', 'prefer-software']) {
+      for (const [inputDepth, requestedDepth] of configurations) {
+        if (document.hidden) return { trials, interrupted: true };
+        const row = await videoPrecisionTrial(inputDepth, requestedDepth, hardwareAcceleration, source);
+        trials.push(row);
+        if (row.interrupted) return { trials, interrupted: true };
+        if (row.error === 'timeout') return { trials };
+      }
+    }
+    return { trials };
+  }
+
+  // Silent one-frame QuickTime files depict the same asymmetric gray
+  // quadrants in H.264 and ProRes 422. No video is played.
+  const playbackClips = {
+    avc1: 'AAAAFGZ0eXBxdCAgAAACAHF0ICAAAALZbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAkV0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAIAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAG9bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQAB//wAAAAAALWhkbHIAAAAAbWhscnZpZGUAAAAAAAAAAAAAAAAMVmlkZW9IYW5kbGVyAAABaG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACxoZGxyAAAAAGRobHJ1cmwgAAAAAAAAAAAAAAAAC0RhdGFIYW5kbGVyAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAA/HN0YmwAAACYc3RzZAAAAAAAAAABAAAAiGF2YzEAAAAAAAAAAQAAAABGRk1QAAACAAAAAgAAgABAAEgAAABIAAAAAAAAAAEUTGF2YzYzLjEuMTAyIGxpYngyNjQAAAAAAAAAAAAAAAAY//8AAAAyYXZjQwFCwAr/4QAaZ0LACtkCCaagQEAoAAADAAgAAAMAEHiRMkABAAVoy4PLIAAAABhzdHRzAAAAAAAAAAEAAAABAABAAAAAABxzdHNjAAAAAAAAAAEAAAABAAAAAQAAAAEAAAAUc3RzegAAAAAAAAA7AAAAAQAAABRzdGNvAAAAAAAAAAEAAAL9AAAAIHVkdGEAAAAYqXN3cgAMVcRMYXZmNjMuMS4xMDIAAAAId2lkZQAAAENtZGF0AAAAN2WIhAV8RigADrTRwAZOTk/D//D0UAAV/PJycnXXXXXXXXWKAAMjF999YoAAo+X33111111114A=',
+    apcn: 'AAAAFGZ0eXBxdCAgAAACAHF0ICAAAAKxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAh10cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAIAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAGVbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQAB//wAAAAAALWhkbHIAAAAAbWhscnZpZGUAAAAAAAAAAAAAAAAMVmlkZW9IYW5kbGVyAAABQG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACxoZGxyAAAAAGRobHJ1cmwgAAAAAAAAAAAAAAAAC0RhdGFIYW5kbGVyAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAA1HN0YmwAAABwc3RzZAAAAAAAAAABAAAAYGFwY24AAAAAAAAAAQAAAABGRk1QAAACAAAAAgAAgABAAEgAAABIAAAAAAAAAAEWTGF2YzYzLjEuMTAyIHByb3Jlc19rcwAAAAAAAAAAAAAY//8AAAAKZmllbAEAAAAAGHN0dHMAAAAAAAAAAQAAAAEAAEAAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAAQIAAAABAAAAFHN0Y28AAAAAAAAAAQAAAtUAAAAgdWR0YQAAABipc3dyAAxVxExhdmY2My4xLjEwMgAAAAh3aWRlAAABCm1kYXQAAAECaWNwZgCUAABhcGwwAIAAQIAAAgIBAAADBAQFBQYHBwkEBAUGBwcJCQUFBgcHCQkKBQUGBwcJCQoFBgcHCAkKDAYHBwgJCgwPBgcHCQoLDhEHBwkKCw4RFQQEBQUGBwcJBAQFBgcHCQkFBQYHBwkJCgUFBgcHCQkKBQYHBwgJCgwGBwcICQoMDwYHBwkKCw4RBwcJCgsOERVAAAAAZgAEMAAWABYAFQAVMAQACgADBZ+P/8AFAMf/4II//4I//zAEAAoAAwWfj//ABQDH/+CCP/+CP/8wBAAJAAMd+P/8AEEMf/6CP/+CP/8wBAAJAAMd+P/8AEEMf/6CP/+CP/8=',
+  };
+
+  function verifyPlaybackPixels(pixels) {
+    const gray = [28, 214, 98, 249];
+    return pixels.length === gray.length && pixels.every((rgba, i) => rgba.length === 4 && rgba[3] === 255 &&
+      rgba.slice(0, 3).every(value => Number.isInteger(value) && Math.abs(value - gray[i]) <= 12));
+  }
+
+  async function playbackDecode() {
+    const trials = [];
+    for (const [codec, sample] of Object.entries(playbackClips)) {
+      if (document.hidden) return { trials, interrupted: true };
+      const video = document.createElement('video');
+      video.preload = 'auto';
+      const type = 'video/quicktime';
+      const advertised = video.canPlayType(`${type}; codecs="${codec === 'avc1' ? 'avc1.42C00A' : codec}"`);
+      const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(sample), c => c.charCodeAt(0))], { type }));
+      let timeout, onHide, frame;
+      let result;
+      try {
+        result = await new Promise(resolve => {
+          // On iOS, loadeddata can precede a readable image. Allow a paint
+          // between frame callbacks before drawing the paused video.
+          video.onloadeddata = () => {
+            frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => resolve({ ready: true })); });
+          };
+          video.onerror = () => resolve({ mediaError: video.error?.code ?? null });
+          onHide = () => resolve({ interrupted: true });
+          document.addEventListener('visibilitychange', onHide, { once: true });
+          timeout = setTimeout(() => resolve({ error: 'timeout', readyState: video.readyState }), 900);
+          video.src = url;
+          video.load();
+        });
+        if (result.ready) {
+          const size = [video.videoWidth, video.videoHeight];
+          if (size[0] !== 128 || size[1] !== 64) result = { size, error: 'unexpected frame dimensions' };
+          else {
+            const canvas = document.createElement('canvas');
+            [canvas.width, canvas.height] = size;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0);
+            const pixels = [[32, 16], [96, 16], [32, 48], [96, 48]].map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data));
+            result = { size, pixels, verified: verifyPlaybackPixels(pixels) };
+          }
+        }
+      } catch (error) { result = { error: error.name }; }
+      finally {
+        clearTimeout(timeout);
+        cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', onHide);
+        video.onloadeddata = video.onerror = null;
+        video.removeAttribute('src');
+        video.load();
+        URL.revokeObjectURL(url);
+      }
+      trials.push({ codec, advertised, ...result });
+      if (result.interrupted) return { trials, interrupted: true };
+    }
+    const avcControl = trials[0].verified === true;
+    return { trials, avcControl,
+      verifiedProRes: avcControl ? trials.slice(1).filter(trial => trial.verified === true).map(trial => trial.codec) : [] };
+  }
+
   // Change one AV1 parameter at a time where possible. Level indices 16–18
   // are 5.0–5.2, and 20–21 are 6.0–6.1 (not decimal level numbers).
   const av1 = [
@@ -583,6 +910,15 @@
   document.querySelector('#group-sweep').addEventListener('click', () => run('groupSweep', 'Measuring workgroup counts…', groupSweep));
   document.querySelector('#memory-pressure').addEventListener('click', () => run('memoryPressure', 'Comparing shared-memory pressure…', compareSharedMemoryPressure));
   document.querySelector('#encoder-work').addEventListener('click', () => run('encoderWork', 'Encoding synthetic frames…', encoderWork));
+  document.querySelector('#video-precision').addEventListener('click', () => run('videoPrecision', 'Checking decoded luma values…', videoPrecision));
+  document.querySelector('#video-transcode').addEventListener('click', () => run('videoTranscode', 'Checking native-frame transcode…', () => videoPrecision('decoded')));
+  document.querySelector('#video-decode').addEventListener('click', () => run('playbackDecode', 'Checking decoded video pixels…', playbackDecode));
+  document.querySelector('#cutout-geometry').addEventListener('click', () => run('cutoutGeometry', 'Comparing viewport geometry…', async () => {
+    // Retain one sample for each landscape direction instead of overwriting it.
+    const sample = await cutoutGeometry();
+    const angle = sample.snapshots?.[0]?.angle;
+    return { ...results.cutoutGeometry, [angle == null ? 'unqualified' : String(angle)]: sample };
+  }));
   document.querySelector('#auto-scroll').addEventListener('click', () => run('automaticScroll', 'Measuring… do not touch the scroll box.', () => {
     if (reducedMotion.matches) return { skipped: 'prefers-reduced-motion' };
     scroller.scrollTop = 0;
