@@ -413,6 +413,29 @@ Ran the same realtime AVC/HEVC operation with five generated frames per codec in
 
 The A13 and A14 controls share their full AVC sequence and HEVC IDR; the A15 and A16 controls also share their first three HEVC slices. The shorter challenge still separates these measured combinations, but the samples are not a controlled test of cold-start speed. In a separate eight-frame run, the physical iPhone 11 on iOS 18.4 shared the production A14 AVC vector and HEVC IDR, and its HEVC vector was `4097/407/527/650/2185/266/370/836` (four complete repeats; first call timed out). The physical iPhone 15 on iOS 17.6.1 shared the production A15 AVC vector and HEVC IDR, and its HEVC vector was `4110/272/419/425/2095/224/283/414` (five repeats). The regression tests replay those real outputs against substituted 428 px geometry to ensure neither partial collision passes the deployed rule. No new rule is enabled for 375 px: an SE is not an 11 Pro, an iPhone 15 is not a zoomed 15 Plus, and no newer or alternate-browser controls were measured in this experiment.
 
+**Deployed `preview.17` follow-up:** The published button, run five times in the same foreground document per phone, returned these results on TestMu physical devices:
+
+| iPhone | Actual iOS / Safari | Complete pairs | Valid HEVC slice bytes | Incomplete runs |
+| --- | --- | ---: | --- | --- |
+| 11 (A13 control, not 11 Pro) | 18.4 / 18.4 | 2/5 | `4097/407/527/650/2185` | two AVC timeouts and one HEVC timeout |
+| 12 Pro Max (A14, standard `428 × 926 @ 3`) | 18.4.1 / 18.4 | 5/5 | `4097/352/483/615/2139` | none; first pair 157 ms, later pairs 55–60 ms |
+| 12 mini (A14) | 16.2 / 16.2 | 0/5 | not measured | WebCodecs encoder and frame APIs absent |
+
+The HEVC sequence on each iOS 18 phone matched the earlier five-frame HEVC sequence from the corresponding A13 or A14 control on iOS 17.6.1. Both iOS 18 phones produced identical AVC output (`5855/311/286/339/265`). This is cross-version evidence for the sampled chip families, not proof for every model. On the iOS 16.2 mini, the `MediaRecorder` constructor accepted AVC for a synthetic canvas stream but rejected `hvc1` and `hev1` MIME requests with `NotSupportedError`; no HEVC was produced. Those outcomes are not evidence about the phone model.
+
+#### H.264 payload control and HEVC-only timing
+
+On physical SE 2 (A13) and 12 mini (A14), both at iOS 17.6.1 / Safari 17.6, hashed the coded slice payloads after removing NAL length prefixes and ignoring supplemental data. Two synthetic luma patterns were tested: the original, and `16 + ((((3*x+5*i) ^ (5*y+i)) * 13) % 220)` for frame `i`. The diagnostic used a 300 ms budget, not the lab's normal 180 ms. In three repeats of each input on each device, the reported first 64 bits of every H.264 SHA-256 digest matched between devices. The first HEVC frame matched too, but all four following HEVC slices differed in length and digest. This rejects H.264 payload digests for these inputs, not for every possible H.264 operation or capture path.
+
+Then alternated HEVC-only and H.264+HEVC requests on the same Safari build, running each trial in a new same-origin `srcdoc` iframe of the foreground demo. The five-frame stimulus, output checks and 180 ms acceptance budget stayed fixed. These were fresh documents in already-used sessions, **not** fresh browser processes or full page-load timings.
+
+| Physical iPhone | HEVC only, completed / attempted | H.264 + HEVC, completed / attempted |
+| --- | --- | --- |
+| 12 mini (A14) | 6/6 in 27–44 ms | 6/6 in 56–69 ms |
+| SE 2 (A13) | 6/6 in 30–46 ms | 5/6 in 67–77 ms; one H.264 timeout |
+
+All accepted HEVC runs preserved the full five-slice result listed above for each phone. The `preview.18` lab's **Run five-frame HEVC-only test** makes the shorter operation repeatable without running H.264. Do not treat its speed, missing APIs, or timeouts as model evidence. Do not drop the production detector's H.264 check on these results: the A13 and A14 output is not validated on an 11 Pro and the 375 px Max alternatives have not been tested under Display Zoom.
+
 - **14 Plus on Safari `26.6.1`:** Stock Safari reported `428 × 926 @ 3`, a `428 × 781` viewport and an Apple adapter with BC absent and timestamps available. The lab recorded the full A15 vectors from the 390 px method and a verified 21-workgroup step. The working-tree demo then changed from `iPhone` to `iPhone 13 Pro Max / iPhone 14 Plus`; its **Signals** showed BC absent, the codec evidence and the step at 21. The demo run took 318 ms including catalog and other checks. This build requires the complete vectors **and** step 21 in the exact standard 428 px cohort. It does not interpret the older A14 vectors on this token, or use this result on a bucketed screen. The 12 Pro Max reference is Safari 18.5, not a same-build control.
 - **13 Pro Max on Safari `17.6` (iOS `17.6.1`):** The detector's native-scroll workload measured 120 updates/s in the lab at `428 × 926 @ 3`. The working-tree demo changed from `iPhone` to `iPhone 13 Pro Max` and its **Signals** showed 60 page fps but 124 scroll updates/s. The full demo took 776 ms. A 60 Hz iPhone 12 mini on the same Safari token measured 61 scroll updates/s; it is a timing control, not a 428 px display control. The rule requires the exact 428 px standard cohort and positive fast scroll; slow or unobserved scroll does not exclude it. The fast and slow outcomes have separate `detect()` regression cases.
 

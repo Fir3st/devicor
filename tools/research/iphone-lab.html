@@ -28,6 +28,7 @@
     <button id="memory-pressure" type="button">Compare GPU shared-memory pressure</button>
     <button id="encoder-work" type="button">Compare synthetic video encodes</button>
     <button id="short-video" type="button">Run five-frame H.264 / HEVC test</button>
+    <button id="hevc-only" type="button">Run five-frame HEVC-only test</button>
     <button id="video-precision" type="button">Verify video bit depth</button>
     <button id="video-transcode" type="button">Transcode known 8-bit and 10-bit clips</button>
     <button id="video-decode" type="button">Verify ProRes playback pixels</button>
@@ -472,8 +473,9 @@
     return trials;
   }
 
-  async function encoderWork({ short = false } = {}) {
+  async function encoderWork(mode = 'full') {
     if (!globalThis.VideoEncoder || !globalThis.VideoFrame) return { skipped: 'No WebCodecs encoder' };
+    const short = mode !== 'full';
     const width = 128, height = 96, frameCount = short ? 5 : 8;
     const started = performance.now();
     const remaining = () => 180 - (performance.now() - started);
@@ -497,7 +499,9 @@
       return units;
     }
 
-    for (const [codec, hevc] of [['avc1.42001e', false], ['hvc1.1.6.L93.B0', true]]) {
+    const codecs = [['hvc1.1.6.L93.B0', true]];
+    if (mode !== 'hevc-only') codecs.unshift(['avc1.42001e', false]);
+    for (const [codec, hevc] of codecs) {
       for (const latencyMode of short ? ['realtime'] : ['realtime', 'quality']) {
         if (document.hidden) return { rows, interrupted: 'Tab hidden' };
         const budget = short ? remaining() : 750;
@@ -926,7 +930,8 @@
   document.querySelector('#group-sweep').addEventListener('click', () => run('groupSweep', 'Measuring workgroup counts…', groupSweep));
   document.querySelector('#memory-pressure').addEventListener('click', () => run('memoryPressure', 'Comparing shared-memory pressure…', compareSharedMemoryPressure));
   document.querySelector('#encoder-work').addEventListener('click', () => run('encoderWork', 'Encoding synthetic frames…', encoderWork));
-  document.querySelector('#short-video').addEventListener('click', () => run('shortVideo', 'Checking five synthetic frames per codec…', () => encoderWork({ short: true })));
+  document.querySelector('#short-video').addEventListener('click', () => run('shortVideo', 'Checking five synthetic frames per codec…', () => encoderWork('short')));
+  document.querySelector('#hevc-only').addEventListener('click', () => run('hevcOnly', 'Checking five synthetic HEVC frames…', () => encoderWork('hevc-only')));
   document.querySelector('#video-precision').addEventListener('click', () => run('videoPrecision', 'Checking decoded luma values…', videoPrecision));
   document.querySelector('#video-transcode').addEventListener('click', () => run('videoTranscode', 'Checking native-frame transcode…', () => videoPrecision('decoded')));
   document.querySelector('#video-decode').addEventListener('click', () => run('playbackDecode', 'Checking decoded video pixels…', playbackDecode));

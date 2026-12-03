@@ -51,7 +51,7 @@ test('playback verification rejects a misplaced quadrant or an incomplete frame'
 const shortWork = html.slice(html.indexOf('  function bounded('), html.indexOf('  async function cutoutGeometry')) +
   html.slice(html.indexOf('  async function encoderWork('), html.indexOf('  // Four wide bars')) + '\nencoderWork';
 
-async function shortVideo({ flushMs = 30, unexpectedNAL = false } = {}) {
+async function shortVideo({ flushMs = 30, unexpectedNAL = false, hevcOnly = false } = {}) {
   let now = 0;
   const stages = [];
   const measure = runInNewContext(shortWork, {
@@ -80,7 +80,7 @@ async function shortVideo({ flushMs = 30, unexpectedNAL = false } = {}) {
       close() { this.state = 'closed'; }
     },
   });
-  return { stages, report: JSON.parse(JSON.stringify(await measure({ short: true }))) };
+  return { stages, report: JSON.parse(JSON.stringify(await measure(hevcOnly ? 'hevc-only' : 'short'))) };
 }
 
 test('five-frame lab reports both complete realtime sequences', async () => {
@@ -90,6 +90,12 @@ test('five-frame lab reports both complete realtime sequences', async () => {
     [[[5, 2]], [[1, 2]], [[1, 2]], [[1, 2]], [[1, 2]]],
     [[[20, 2]], [[1, 2]], [[1, 2]], [[1, 2]], [[1, 2]]],
   ]);
+});
+
+test('HEVC-only lab runs five frames and does not start the H.264 stage', async () => {
+  const { stages, report } = await shortVideo({ hevcOnly: true });
+  assert.deepEqual(stages, [['hvc1.1.6.L93.B0', 'realtime', 5]]);
+  assert.deepEqual(report.rows.map(row => row.units), [[[[20, 2]], [[1, 2]], [[1, 2]], [[1, 2]], [[1, 2]]]]);
 });
 
 test('five-frame lab rejects a completed encode beyond the shared deadline', async () => {
