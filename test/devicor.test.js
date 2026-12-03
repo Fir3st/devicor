@@ -721,6 +721,49 @@ test('375px on a physical 12 mini capture stays unresolved on both Safari and Fi
   assert.equal(firefox.label, 'iPhone');
 });
 
+const shortA14Observation = {
+  video: { avcSlices: [5855, 311, 261, 291, 227], hevcSlices: [4097, 352, 483, 615, 2139], hevcIdr: 4097 },
+  fp: { ratio: 12.8 }, elapsedMs: 95,
+};
+const miniLayout = { userAgent: firefoxIPhone, width: 375, height: 812, dpr: 3,
+  layoutViewport: [375, 628], layoutAtUnitScale: true };
+
+test('375px short AVC/HEVC plus independent Wasm evidence returns only the A14 pair', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const result = await identify({ ...miniLayout, joint375: shortA14Observation });
+  assert.deepEqual(result.modelDiagnostics.candidates, ['iPhone 12 Pro Max', 'iPhone 12 mini']);
+  assert.equal(result.model, null);
+  assert.ok(result.modelDiagnostics.evidence.includes('wasm-fp'));
+});
+
+for (const [label, change, observation = shortA14Observation] of [
+  ['shared AVC and HEVC IDR from A13', {}, { ...shortA14Observation, video: {
+    ...shortA14Observation.video, hevcSlices: [4097, 407, 527, 650, 2185],
+  } }],
+  ['overlapping FP and complete A15 codec capture', {}, { ...shortA14Observation, video: {
+    avcSlices: [5855, 268, 260, 316, 254], hevcSlices: [4110, 272, 419, 427, 2098], hevcIdr: 4110,
+  } }],
+  ['AVC mismatch despite complete HEVC', {}, { ...shortA14Observation, video: {
+    ...shortA14Observation.video, avcSlices: [5855, 311, 261, 291, 228],
+  } }],
+  ['truncated HEVC', {}, { ...shortA14Observation, video: { ...shortA14Observation.video, hevcSlices: [4097, 352] } }],
+  ['missing Wasm result', {}, { ...shortA14Observation, fp: null }],
+  ['overlapping FP region', {}, { ...shortA14Observation, fp: { ratio: 10.4 } }],
+  ['deadline', {}, { ...shortA14Observation, elapsedMs: 180 }],
+  ['no qualified layout', { layoutAtUnitScale: false }],
+  ['rounded screen', { height: 667 }],
+  ['conflicting fast cadence', { refreshHz: 120 }],
+  ['conflicting BC', { gpuBc: true }],
+  ['contradictory AV1', { av1: true }],
+]) {
+  test(`375px short joint fallback ignores ${label}`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    const result = await identify({ ...miniLayout, ...change, joint375: observation });
+    assert.ok(!(result.estimate ?? result.modelDiagnostics)?.evidence.includes('wasm-fp'));
+    assert.notEqual(result.label, 'iPhone 12 Pro Max / iPhone 12 mini');
+  });
+}
+
 test('a masked 14 Plus can use the 428px encoder cohort only with a corroborated, unscaled layout', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));

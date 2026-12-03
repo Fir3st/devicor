@@ -1,4 +1,5 @@
 import { appleChip, boundedProbe, safariVersion, webGLRenderer } from './signals.js';
+import { fpIssueProbe } from './iphone-fp.js';
 
 const AVC = 'video/mp4; codecs="avc1.42E01E"';
 const PRORES_MP4 = 'video/mp4; codecs="ap4x"';
@@ -115,6 +116,24 @@ const videoChips375 = new Map([
   ['iPhone 14 Pro Max', 'A16'], ['iPhone 15 Plus', 'A16'],
 ]);
 let pendingVideoEncode;
+let pendingJoint375;
+
+const a14MiniPair = new Set(['iPhone 12 Pro Max', 'iPhone 12 mini']);
+const shortAVC = [[5855, 311, 261, 291, 227], [5855, 311, 286, 339, 265]];
+const shortHEVC = [4097, 352, 483, 615, 2139];
+const sameSlices = (actual, expected) => Array.isArray(actual) && actual.length === expected.length &&
+  expected.every((length, i) => actual[i] === length);
+const shortAVCMatches = actual => shortAVC.some(expected => sameSlices(actual, expected));
+
+function verifiedJoint375(observation) {
+  if (!observation) return false;
+  const { video, fp, elapsedMs } = observation;
+  // Conservative inner band of the sampled A14 CPU ratios. A15/A16 can
+  // also be in this band, so both full codec vectors must match as well.
+  return Number.isFinite(elapsedMs) && elapsedMs > 0 && elapsedMs < PROBE_MS &&
+    Number.isFinite(fp?.ratio) && fp.ratio >= 11 && fp.ratio <= 13.5 &&
+    video?.hevcIdr === shortHEVC[0] && sameSlices(video.hevcSlices, shortHEVC) && shortAVCMatches(video.avcSlices);
+}
 
 function videoPattern(slices) {
   return Array.isArray(slices) && videoPatterns.find(([, avc]) => slices.length === avc.length &&
@@ -156,7 +175,7 @@ function codedSliceSize(chunk, hevc, key) {
   return slice;
 }
 
-async function observeVideoEncode(doc) {
+async function observeVideoEncode(doc, short = false) {
   const start = performance.now();
   let encoder, cancelled = false;
   function stop() {
@@ -164,7 +183,7 @@ async function observeVideoEncode(doc) {
     if (encoder && encoder.state !== 'closed') encoder.close();
   }
   async function encode(hevc) {
-    const width = 128, height = 96, frames = 8;
+    const width = 128, height = 96, frames = short ? 5 : 8;
     const timestamps = Array.from({ length: frames }, (_, i) => Math.round(i * 1e6 / 30));
     const slices = new Map();
     let header, invalid = false;
@@ -208,7 +227,8 @@ async function observeVideoEncode(doc) {
   try {
     return await boundedProbe(async () => {
       const avcSlices = await encode(false);
-      if (cancelled || performance.now() - start >= PROBE_MS || !videoPattern(avcSlices)) return null;
+      if (cancelled || performance.now() - start >= PROBE_MS ||
+          !(short ? shortAVCMatches(avcSlices) : videoPattern(avcSlices))) return null;
       const hevc = await encode(true);
       return hevc && performance.now() - start < PROBE_MS ? { avcSlices, hevcIdr: hevc[0], hevcSlices: hevc } : null;
     });
@@ -223,6 +243,29 @@ function videoEncodeEvidence() {
   if (!globalThis.VideoEncoder || !globalThis.VideoFrame || doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
   pendingVideoEncode ??= observeVideoEncode(doc).finally(() => { pendingVideoEncode = null; });
   return pendingVideoEncode;
+}
+
+function joint375Evidence() {
+  const doc = globalThis.document;
+  if (!globalThis.VideoEncoder || !globalThis.VideoFrame || !globalThis.WebAssembly?.instantiate ||
+      doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
+  pendingJoint375 ??= (async () => {
+    const started = performance.now();
+    let interrupted = false;
+    const interrupt = () => { interrupted = true; };
+    const active = () => !interrupted && performance.now() - started < PROBE_MS;
+    doc.addEventListener('visibilitychange', interrupt);
+    try {
+      return await boundedProbe(async () => {
+        const [video, fp] = await Promise.all([observeVideoEncode(doc, true), fpIssueProbe(active)]);
+        return active() && video && fp ? { video, fp, elapsedMs: performance.now() - started } : null;
+      });
+    } finally {
+      interrupt();
+      doc.removeEventListener('visibilitychange', interrupt);
+    }
+  })().finally(() => { pendingJoint375 = null; });
+  return pendingJoint375;
 }
 
 export function phoneDisplay({ width, height, dpr }) {
@@ -928,6 +971,22 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
   if (probe && !videoOnly && exact428 && videoCohort428(matches) && matches.some(m => m.name === 'iPhone 13 Pro Max' && m.profile.fast === true)) {
     await narrowByScrolling();
   }
+  // Try the short joint operation only after stronger paths. Require the
+  // exact unbucketed mode and retain both A14 products; resolution isn't
+  // evidence that Display Zoom is on or off.
+  let wasmFP;
+  if (miniGeometry && !bucket && !conflict && !jointVideo && gpuBc !== true && av1 !== true && !cadence?.fast &&
+      matches.length > 2 && matches.every(m => m.distance === 0) &&
+      [...a14MiniPair].every(name => matches.some(m => m.name === name && m.profile.chip === 'A14'))) {
+    const observation = signals.joint375 ?? (probe ? await joint375Evidence() : null);
+    if (verifiedJoint375(observation)) {
+      const { video, fp, elapsedMs } = observation;
+      videoEncode = { avcSlices: video.avcSlices.slice(), hevcIdr: video.hevcIdr, hevcSlices: video.hevcSlices.slice() };
+      wasmFP = { ratio: fp.ratio, elapsedMs };
+      narrow('video-encode', (_, name) => a14MiniPair.has(name));
+      evidence.push('wasm-fp');
+    }
+  }
   let gpuWorkgroupBoundary;
   if (tryPressure && matches.length > 1) {
     const trials = signals.gpuWorkgroupPressure ?? (probe ? await gpuPressureTimes(adapter?.hardwareAdapter) : null);
@@ -968,7 +1027,7 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     av1Webm: codec?.av1Webm ?? null, av1Media: codec?.av1Media ?? null, frameHz: cadence?.frameHz ?? null,
     ...(scroll && { scrollHz: scroll.rate }), ...((samples === 4 || samples === 8) && { webGLRender: { samples } }),
     ...(rg32fSamples === 4 && { webGLRender: { rg32fSamples } }),
-    ...(videoEncode && { videoEncode }), ...(workgroupBoundary && { workgroupBoundary }),
+    ...(videoEncode && { videoEncode }), ...(wasmFP && { wasmFP }), ...(workgroupBoundary && { workgroupBoundary }),
     ...(gpuWorkgroupBoundary && { gpuWorkgroupBoundary }), ...(gpuMemoryTiming && { gpuMemoryTiming }), ...geometry };
   if (family === 'iPad') observed.p3 = p3 ? true : null;
   if (bucket) {
