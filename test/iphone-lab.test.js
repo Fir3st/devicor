@@ -47,3 +47,60 @@ test('playback verification rejects a misplaced quadrant or an incomplete frame'
   assert.equal(verifyPlaybackPixels([a, c, b, d]), false);
   assert.equal(verifyPlaybackPixels([a, b, c]), false);
 });
+
+const shortWork = html.slice(html.indexOf('  function bounded('), html.indexOf('  async function cutoutGeometry')) +
+  html.slice(html.indexOf('  async function encoderWork('), html.indexOf('  // Four wide bars')) + '\nencoderWork';
+
+async function shortVideo({ flushMs = 30, unexpectedNAL = false } = {}) {
+  let now = 0;
+  const stages = [];
+  const measure = runInNewContext(shortWork, {
+    document: { hidden: false }, performance: { now: () => now }, setTimeout: () => 1, clearTimeout() {},
+    VideoFrame: class {
+      constructor(_data, { timestamp }) { this.timestamp = timestamp; }
+      close() {}
+    },
+    VideoEncoder: class {
+      constructor({ output }) { this.output = output; this.state = 'unconfigured'; this.frames = []; }
+      configure(options) { this.options = options; this.state = 'configured'; }
+      encode(frame, { keyFrame }) { this.frames.push([frame.timestamp, keyFrame]); }
+      async flush() {
+        now += flushMs;
+        stages.push([this.options.codec, this.options.latencyMode, this.frames.length]);
+        const hevc = this.options.codec.startsWith('hvc1');
+        const description = new Uint8Array(hevc ? 22 : 5);
+        description.set(hevc ? [1, 1] : [1, 66, 192, 12]);
+        description[description.length - 1] = 3;
+        for (const [timestamp, isKey] of this.frames) {
+          const nal = hevc ? [isKey ? 40 : unexpectedNAL ? 4 : 2, 1] : [isKey ? 5 : 1, 4];
+          this.output({ timestamp, type: isKey ? 'key' : 'delta', byteLength: 6,
+            copyTo: output => output.set([0, 0, 0, 2, ...nal]) }, { decoderConfig: { description } });
+        }
+      }
+      close() { this.state = 'closed'; }
+    },
+  });
+  return { stages, report: JSON.parse(JSON.stringify(await measure({ short: true }))) };
+}
+
+test('five-frame lab reports both complete realtime sequences', async () => {
+  const { stages, report } = await shortVideo();
+  assert.deepEqual(stages, [['avc1.42001e', 'realtime', 5], ['hvc1.1.6.L93.B0', 'realtime', 5]]);
+  assert.deepEqual(report.rows.map(row => row.units), [
+    [[[5, 2]], [[1, 2]], [[1, 2]], [[1, 2]], [[1, 2]]],
+    [[[20, 2]], [[1, 2]], [[1, 2]], [[1, 2]], [[1, 2]]],
+  ]);
+});
+
+test('five-frame lab rejects a completed encode beyond the shared deadline', async () => {
+  const { report } = await shortVideo({ flushMs: 91 });
+  assert.equal(report.rows[0].units.length, 5);
+  assert.equal(report.rows[1].error, 'timeout');
+  assert.equal(report.rows[1].units, undefined);
+});
+
+test('five-frame lab rejects a different HEVC delta NAL type', async () => {
+  const { report } = await shortVideo({ unexpectedNAL: true });
+  assert.equal(report.rows[1].error, 'unexpected profile or coded frame');
+  assert.equal(report.rows[1].units, undefined);
+});

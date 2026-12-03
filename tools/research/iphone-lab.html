@@ -27,6 +27,7 @@
     <button id="group-sweep" type="button">Measure GPU parallelism</button>
     <button id="memory-pressure" type="button">Compare GPU shared-memory pressure</button>
     <button id="encoder-work" type="button">Compare synthetic video encodes</button>
+    <button id="short-video" type="button">Run five-frame H.264 / HEVC test</button>
     <button id="video-precision" type="button">Verify video bit depth</button>
     <button id="video-transcode" type="button">Transcode known 8-bit and 10-bit clips</button>
     <button id="video-decode" type="button">Verify ProRes playback pixels</button>
@@ -471,9 +472,11 @@
     return trials;
   }
 
-  async function encoderWork() {
+  async function encoderWork({ short = false } = {}) {
     if (!globalThis.VideoEncoder || !globalThis.VideoFrame) return { skipped: 'No WebCodecs encoder' };
-    const width = 128, height = 96, frameCount = 8;
+    const width = 128, height = 96, frameCount = short ? 5 : 8;
+    const started = performance.now();
+    const remaining = () => 180 - (performance.now() - started);
     let activeEncoder;
     const rows = [];
 
@@ -495,14 +498,20 @@
     }
 
     for (const [codec, hevc] of [['avc1.42001e', false], ['hvc1.1.6.L93.B0', true]]) {
-      for (const latencyMode of ['realtime', 'quality']) {
+      for (const latencyMode of short ? ['realtime'] : ['realtime', 'quality']) {
         if (document.hidden) return { rows, interrupted: 'Tab hidden' };
+        const budget = short ? remaining() : 750;
+        if (budget <= 0) return { frameCount, rows, error: 'timeout' };
         let failure;
         const result = await bounded(async () => {
           const frames = new Map();
           let header;
           const encoder = activeEncoder = new VideoEncoder({
             output(chunk, metadata) {
+              if (short && (frames.has(chunk.timestamp) || chunk.byteLength < 5 || chunk.byteLength > 16_384)) {
+                failure = 'Invalid output chunk';
+                return;
+              }
               const description = metadata?.decoderConfig?.description;
               if (description) header = new Uint8Array(description);
               const bytes = new Uint8Array(chunk.byteLength);
@@ -525,6 +534,8 @@
             try { encoder.encode(frame, { keyFrame: i === 0 }); } finally { frame.close(); }
           }
           await encoder.flush();
+          if (short && remaining() <= 0) return { error: 'timeout' };
+          if (short && document.hidden) return { error: 'Tab hidden' };
           const lengthOffset = hevc ? 21 : 4;
           if (header?.[0] !== 1 || header.length <= lengthOffset || frames.size !== frameCount || !frames.get(0)?.key) {
             return { error: 'incomplete encode or configuration record' };
@@ -535,15 +546,20 @@
             return frame && accessUnit(frame.bytes, lengthBytes, hevc);
           });
           if (units.some(value => !value?.length)) return { error: 'invalid encoded access unit' };
+          if (short && (failure || lengthBytes !== 4 ||
+              (hevc ? (header[1] & 31) !== 1 : header[1] !== 66 || header[2] !== 192 || header[3] !== 12) ||
+              units.some((unit, i) => unit.length !== 1 || unit[0][0] !== (i === 0 ? (hevc ? 20 : 5) : 1) ||
+                frames.get(timestamps[i]).key !== (i === 0)))) return { error: 'unexpected profile or coded frame' };
           return { profileFields: Array.from(header.slice(1, hevc ? 13 : 4)), lengthBytes, units };
-        });
+        }, budget);
         if (activeEncoder?.state !== 'closed') activeEncoder?.close();
         activeEncoder = null;
         rows.push({ codec, latencyMode, ...result, ...(failure && { encoderError: failure }) });
+        if (short && (failure || result?.error)) return { frameCount, rows, elapsedMs: Math.round(performance.now() - started) };
         if (result?.error === 'timeout') return { rows };
       }
     }
-    return { rows };
+    return short ? { frameCount, rows, elapsedMs: Math.round(performance.now() - started) } : { rows };
   }
 
   // Four wide bars span the normal luma range. In the 10-bit trial, two
@@ -910,6 +926,7 @@
   document.querySelector('#group-sweep').addEventListener('click', () => run('groupSweep', 'Measuring workgroup counts…', groupSweep));
   document.querySelector('#memory-pressure').addEventListener('click', () => run('memoryPressure', 'Comparing shared-memory pressure…', compareSharedMemoryPressure));
   document.querySelector('#encoder-work').addEventListener('click', () => run('encoderWork', 'Encoding synthetic frames…', encoderWork));
+  document.querySelector('#short-video').addEventListener('click', () => run('shortVideo', 'Checking five synthetic frames per codec…', () => encoderWork({ short: true })));
   document.querySelector('#video-precision').addEventListener('click', () => run('videoPrecision', 'Checking decoded luma values…', videoPrecision));
   document.querySelector('#video-transcode').addEventListener('click', () => run('videoTranscode', 'Checking native-frame transcode…', () => videoPrecision('decoded')));
   document.querySelector('#video-decode').addEventListener('click', () => run('playbackDecode', 'Checking decoded video pixels…', playbackDecode));

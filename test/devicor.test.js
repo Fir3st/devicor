@@ -560,6 +560,24 @@ test('the 428px fallback does not weaken the full signature, layout or GPU vetoe
   }
 });
 
+for (const [model, userAgent, videoEncode] of [
+  ['11', safari(18).replace('OS 18_7', 'OS 18_4').replace('Version/18.0', 'Version/18.4'), {
+    avcSlices: noGPUVideoCaptures.a14.avcSlices, hevcIdr: 4097, hevcSlices: [4097, 407, 527, 650, 2185, 266, 370, 836],
+  }],
+  ['15', safari(17).replace('OS 17_7', 'OS 17_6_1').replace('Version/17.0', 'Version/17.6'), {
+    avcSlices: noGPUVideoCaptures.a15.avcSlices, hevcIdr: 4110, hevcSlices: [4110, 272, 419, 425, 2095, 224, 283, 414],
+  }],
+]) {
+  test(`physical iPhone ${model} codec collision must not trigger the 428px fallback`, async t => {
+    const { identify } = createDetector(await serve(t, staticPage));
+    // Deliberately substitute the target screen; only the encoder output was observed on this phone.
+    const result = await identify({ userAgent, videoEncode, width: 428, height: 926, dpr: 3,
+      layoutViewport: [428, 745], layoutAtUnitScale: true });
+    assert.equal(result.label, 'iPhone');
+    assert.ok(!result.modelDiagnostics.evidence.includes('video-encode'));
+  });
+}
+
 test('428px needs the complete A15 codec observation and the 21-workgroup step', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
