@@ -104,7 +104,7 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
       document.getElementById('lookup-form').parentNode.style.display = 'none';
     };
     var script = document.createElement('script');
-    script.src = './iphone-classic.js?v=3.4.0-preview.19';
+    script.src = './iphone-classic.js?v=3.4.0-preview.20';
     document.getElementsByTagName('head')[0].appendChild(script);
   }());
 </script>
@@ -112,12 +112,12 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
 <script type="importmap">
 {
   "imports": {
-    "./devicor.js": "./devicor.js?v=3.4.0-preview.19",
-    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.19",
-    "./desktop.js": "./desktop.js?v=3.4.0-preview.19",
-    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.19",
-    "./iphone-fp.js": "./iphone-fp.js?v=3.4.0-preview.19",
-    "./signals.js": "./signals.js?v=3.4.0-preview.19"
+    "./devicor.js": "./devicor.js?v=3.4.0-preview.20",
+    "./catalog-store.js": "./catalog-store.js?v=3.4.0-preview.20",
+    "./desktop.js": "./desktop.js?v=3.4.0-preview.20",
+    "./iphone-estimate.js": "./iphone-estimate.js?v=3.4.0-preview.20",
+    "./iphone-fp.js": "./iphone-fp.js?v=3.4.0-preview.20",
+    "./signals.js": "./signals.js?v=3.4.0-preview.20"
   }
 }
 </script>
@@ -279,6 +279,9 @@ console.log(formFactor.type, formFactor.confidence, label);</code></pre>
     detector = createDetector();
     form.addEventListener('submit', lookupIdentifier);
     button.addEventListener('click', run);
+    // Let the page finish loading and paint before starting hardware probes.
+    if (document.readyState !== 'complete') await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     document.documentElement.addEventListener('devicor:bridge-ready', run);
     run();
 

@@ -1,6 +1,6 @@
 {
   "name": "devicor",
-  "version": "3.4.0-preview.19",
+  "version": "3.4.0-preview.20",
   "description": "Browser device detection with reported models, evidence-based estimates, and independent form factors.",
   "license": "BSD-3-Clause",
   "type": "module",

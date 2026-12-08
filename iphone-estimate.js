@@ -117,6 +117,7 @@ const videoChips375 = new Map([
 ]);
 let pendingVideoEncode;
 let pendingJoint375;
+const videoTimeout = Symbol('video encoder timeout');
 
 const a14MiniPair = new Set(['iPhone 12 Pro Max', 'iPhone 12 mini']);
 const shortAVC = [[5855, 311, 261, 291, 227], [5855, 311, 286, 339, 265]];
@@ -225,13 +226,17 @@ async function observeVideoEncode(doc, short = false) {
   }
   doc.addEventListener('visibilitychange', stop);
   try {
-    return await boundedProbe(async () => {
+    const observation = await boundedProbe(async () => {
       const avcSlices = await encode(false);
-      if (cancelled || performance.now() - start >= PROBE_MS ||
-          !(short ? shortAVCMatches(avcSlices) : videoPattern(avcSlices))) return null;
+      if (cancelled) return null;
+      if (performance.now() - start >= PROBE_MS) return videoTimeout;
+      if (!(short ? shortAVCMatches(avcSlices) : videoPattern(avcSlices))) return null;
       const hevc = await encode(true);
-      return hevc && performance.now() - start < PROBE_MS ? { avcSlices, hevcIdr: hevc[0], hevcSlices: hevc } : null;
-    });
+      if (cancelled) return null;
+      if (performance.now() - start >= PROBE_MS) return videoTimeout;
+      return hevc ? { avcSlices, hevcIdr: hevc[0], hevcSlices: hevc } : null;
+    }, videoTimeout);
+    return observation === videoTimeout && (short || cancelled) ? null : observation;
   } finally {
     stop();
     doc.removeEventListener('visibilitychange', stop);
@@ -241,7 +246,12 @@ async function observeVideoEncode(doc, short = false) {
 function videoEncodeEvidence() {
   const doc = globalThis.document;
   if (!globalThis.VideoEncoder || !globalThis.VideoFrame || doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
-  pendingVideoEncode ??= observeVideoEncode(doc).finally(() => { pendingVideoEncode = null; });
+  pendingVideoEncode ??= (async () => {
+    let observation = await observeVideoEncode(doc);
+    // The previous encoder has closed. Retry a deadline, not a bad signature.
+    if (observation === videoTimeout && doc.visibilityState === 'visible') observation = await observeVideoEncode(doc);
+    return observation === videoTimeout ? null : observation;
+  })().finally(() => { pendingVideoEncode = null; });
   return pendingVideoEncode;
 }
 
@@ -469,17 +479,23 @@ const pressureProfiles = new Map(pressureModels.values());
 let pendingWorkgroups;
 let pendingPressure;
 
-function workgroupStep(us) {
-  if (!workgroupCounts.every(n => Array.isArray(us?.[n]) && us[n].length === 3 &&
-      [0, 1, 2].every(i => Number.isFinite(us[n][i]) && us[n][i] > 0))) return null;
+function workgroupConsensus(us) {
+  const rounds = us?.[workgroupCounts[0]]?.length;
+  if ((rounds !== 3 && rounds !== 5) || !workgroupCounts.every(n => Array.isArray(us[n]) && us[n].length === rounds)) return null;
   const jump = r => r >= 1.6 && r <= 2.3, flat = r => r >= .85 && r <= 1.2;
   let at17 = 0, at21 = 0;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < rounds; i++) {
+    if (!workgroupCounts.every(n => Number.isFinite(us[n][i]) && us[n][i] > 0)) return null;
     const r17 = us[17][i] / us[16][i], r21 = us[21][i] / us[20][i];
     if (jump(r17) && flat(r21)) at17++;
     if (flat(r17) && jump(r21)) at21++;
   }
-  return at17 >= 2 && !at21 ? 17 : at21 >= 2 && !at17 ? 21 : null;
+  const majority = Math.floor(rounds / 2) + 1;
+  return {
+    step: at17 >= majority && !at21 ? 17 : at21 >= majority && !at17 ? 21 : null,
+    // Both extra rounds must agree with the lone usable round to make 3/5.
+    retry: rounds === 3 && at17 + at21 === 1,
+  };
 }
 
 function pressureBoundary(trials) {
@@ -501,8 +517,8 @@ function pressureBoundary(trials) {
   return heavy(trials[0]) && heavy(trials[3]) && light(trials[1]) && light(trials[2]) ? pressureCounts[i] : null;
 }
 
-async function sweepWorkgroups(gpu, active, counts, words) {
-  const order = [...counts, ...counts.slice().reverse(), ...counts];
+async function sweepWorkgroups(gpu, active, counts, words, retryNoisy = false) {
+  const reversed = counts.slice().reverse(), order = [...counts, ...reversed, ...counts];
   const width = 64, largest = counts[counts.length - 1], stride = (largest * width + 1) * 4, bytes = order.length * 16;
   const shift = 32 - Math.log2(words);
   const queries = gpu.createQuerySet({ type: 'timestamp', count: 2 * order.length });
@@ -535,34 +551,44 @@ async function sweepWorkgroups(gpu, active, counts, words) {
     gpu.queue.submit([warm.finish()]);
     await gpu.queue.onSubmittedWorkDone();
     if (!active()) return null;
-    const commands = gpu.createCommandEncoder();
-    for (const [i, n] of order.entries()) {
-      commands.clearBuffer(output);
-      dispatch(commands, n, i);
-      commands.copyBufferToBuffer(output, 0, read, bytes + i * stride, stride);
-    }
-    commands.resolveQuerySet(queries, 0, 2 * order.length, times, 0);
-    commands.copyBufferToBuffer(times, 0, read, 0, bytes);
-    gpu.queue.submit([commands.finish()]);
-    await read.mapAsync(globalThis.GPUMapMode.READ);
-    if (!active()) return null;
-    const data = read.getMappedRange(), stamps = new BigUint64Array(data, 0, 2 * order.length);
-    const us = Object.fromEntries(counts.map(n => [n, []]));
     const expected = new Map();
-    for (const [i, n] of order.entries()) {
-      const values = new Uint32Array(data, bytes + i * stride, stride / 4);
-      for (const lane of [0, n * width - 1]) {
-        if (!expected.has(lane)) {
-          let x = lane + 1;
-          for (let k = 0; k < 1024; k++) x = (Math.imul(x, 1664525) + ((x >>> shift) ^ 1337)) >>> 0;
-          expected.set(lane, x);
-        }
-        if (values[lane] !== expected.get(lane)) return null;
+    async function measure(batch) {
+      const commands = gpu.createCommandEncoder();
+      for (const [i, n] of batch.entries()) {
+        commands.clearBuffer(output);
+        dispatch(commands, n, i);
+        commands.copyBufferToBuffer(output, 0, read, bytes + i * stride, stride);
       }
-      if (values[n * width] !== 0 || stamps[2 * i + 1] <= stamps[2 * i]) return null;
-      us[n].push(Number(stamps[2 * i + 1] - stamps[2 * i]) / 1000);
+      commands.resolveQuerySet(queries, 0, 2 * batch.length, times, 0);
+      commands.copyBufferToBuffer(times, 0, read, 0, batch.length * 16);
+      gpu.queue.submit([commands.finish()]);
+      await read.mapAsync(globalThis.GPUMapMode.READ);
+      try {
+        if (!active()) return null;
+        const data = read.getMappedRange(), stamps = new BigUint64Array(data, 0, 2 * batch.length);
+        const us = Object.fromEntries(counts.map(n => [n, []]));
+        for (const [i, n] of batch.entries()) {
+          const values = new Uint32Array(data, bytes + i * stride, stride / 4);
+          for (const lane of [0, n * width - 1]) {
+            if (!expected.has(lane)) {
+              let x = lane + 1;
+              for (let k = 0; k < 1024; k++) x = (Math.imul(x, 1664525) + ((x >>> shift) ^ 1337)) >>> 0;
+              expected.set(lane, x);
+            }
+            if (values[lane] !== expected.get(lane)) return null;
+          }
+          if (values[n * width] !== 0 || stamps[2 * i + 1] <= stamps[2 * i]) return null;
+          us[n].push(Number(stamps[2 * i + 1] - stamps[2 * i]) / 1000);
+        }
+        return active() ? us : null;
+      } finally {
+        read.unmap();
+      }
     }
-    return active() ? us : null;
+    const first = await measure(order);
+    if (!retryNoisy || !workgroupConsensus(first)?.retry || !active()) return first;
+    const rest = await measure([...reversed, ...counts]);
+    return rest && Object.fromEntries(counts.map(n => [n, [...first[n], ...rest[n]]]));
   } finally {
     read.destroy(); output.destroy(); times.destroy(); queries.destroy();
   }
@@ -573,7 +599,7 @@ function workgroupTimes(adapter) {
   if (!adapter?.features.has('timestamp-query') || doc?.visibilityState !== 'visible' || globalThis.top !== globalThis) return null;
   pendingWorkgroups ??= boundedGPUWork(adapter, doc, async (adapter, keepDevice, active) => {
     const gpu = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
-    return keepDevice(gpu) ? sweepWorkgroups(gpu, active, workgroupCounts, 4096) : null;
+    return keepDevice(gpu) ? sweepWorkgroups(gpu, active, workgroupCounts, 4096, true) : null;
   }, 180).finally(() => { pendingWorkgroups = null; });
   return pendingWorkgroups;
 }
@@ -950,7 +976,7 @@ export async function estimateAppleMobile(doc, display, signals, probe, order, f
     const observation = signals.videoEncode ?? (videoOnly ? await fallbackVideo : probe ? await videoEncodeEvidence() : null);
     const encodedChip = fullVideoMatch(observation);
     if (encodedChip) {
-      const step = jointVideo ? workgroupStep(signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null)) : null;
+      const step = jointVideo ? workgroupConsensus(signals.workgroupTimes ?? (probe ? await workgroupTimes(adapter?.hardwareAdapter) : null))?.step ?? null : null;
       const corroborated = encodedChip === 'A14' ? step === 17 : step === 21 || ((cohort390 || cohort375) && step === 17);
       if (corroborated || videoOnly) {
         workgroupBoundary = step;

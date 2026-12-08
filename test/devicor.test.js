@@ -710,6 +710,42 @@ test('375px A14 encoder evidence needs positive Apple7+ hardware corroboration',
   assert.equal((await identify({ ...input, gpuSubgroups: undefined })).label, 'iPhone');
 });
 
+test('workgroup consensus tolerates two noisy rounds, not an opposite step or incomplete readback', async t => {
+  const { identify } = createDetector(await serve(t, staticPage));
+  const captures = JSON.parse(await readFile(new URL('../tools/research/iphone-workgroups.json', import.meta.url)));
+  const { avcSlices, hevcSlices, viewport } = captures.find(row => row.role === 'same-session 375px joint capture');
+  const input = { userAgent: firefoxIPhone, width: 375, height: 812, dpr: 3, layoutViewport: viewport, layoutAtUnitScale: true,
+    gpuBc: false, av1: false, webGLRender: { rg32fSamples: 4 }, videoEncode: { avcSlices, hevcSlices, hevcIdr: hevcSlices[0] } };
+  // Physical 13 mini, five-round capture: only the third round of the
+  // three-round prefix agreed. The fourth and fifth recovered the consensus.
+  const groups = {
+    16: [753.5, 753.083, 753.333, 762.125, 755.25], 17: [1438.916, 1436.334, 1434.333, 1437.084, 1436.625],
+    20: [2452.875, 1268.458, 1439.25, 1438.875, 666.167], 21: [782.583, 777.209, 1439.417, 1439.416, 603.666],
+  };
+  const original = Object.fromEntries(Object.entries(groups).map(([n, samples]) => [n, samples.slice(0, 3)]));
+  assert.equal((await identify({ ...input, workgroupTimes: original })).label, 'iPhone');
+  assert.equal((await identify({ ...input, workgroupTimes: groups })).label, 'iPhone 13 Pro Max / iPhone 13 mini');
+  assert.equal((await identify({ ...input, workgroupTimes: { ...groups, 16: [753.5, 753.083, 753.333, 762.125, 1436.625] } })).label, 'iPhone');
+  assert.equal((await identify({ ...input, workgroupTimes: { ...groups, 17: [754, 1436.334, 1434.333, 1437.084, 1436.625],
+    21: [4660, 777.209, 1439.417, 1439.416, 603.666] } })).label, 'iPhone');
+  assert.equal((await identify({ ...input, workgroupTimes: { ...groups, 20: groups[20].slice(0, 4) } })).label, 'iPhone');
+});
+
+test('only an otherwise valid split with one usable round can retry for a 3-of-5 consensus', async () => {
+  const source = await readFile(new URL('../iphone-estimate.js', import.meta.url), 'utf8');
+  const consensus = runInNewContext(
+    source.slice(source.indexOf('const workgroupCounts'), source.indexOf('const pressureCounts')) +
+    source.slice(source.indexOf('function workgroupConsensus'), source.indexOf('function pressureBoundary')) +
+    '\nworkgroupConsensus');
+  const sample = (a, b) => ({ 16: [10, 10, 10], 17: a, 20: [10, 10, 10], 21: b });
+  assert.equal(consensus(sample([19, 13, 13], [10, 10, 10])).retry, true);
+  assert.equal(consensus(sample([13, 10, 13], [10, 19, 10])).retry, true);
+  assert.equal(consensus(sample([19, 19, 13], [10, 10, 10])).retry, false);
+  assert.equal(consensus(sample([13, 13, 13], [10, 10, 10])).retry, false);
+  assert.equal(consensus(sample([19, 13, 10], [10, 10, 19])).retry, false);
+  assert.equal(consensus(sample([19, 13, NaN], [10, 10, 10])), null);
+});
+
 test('375px on a physical 12 mini capture stays unresolved on both Safari and Firefox without corroboration', async t => {
   const { identify } = createDetector(await serve(t, staticPage));
   const userAgent = safari(17).replace('OS 17_7', 'OS 17_6_1').replace('Version/17.0', 'Version/17.6');
@@ -796,31 +832,37 @@ for (const [scenario, version, observation, expected] of [
   });
 }
 
-test('a late AVC completion cannot start HEVC after the encoder deadline', async t => {
+for (const [scenario, expected, codecs] of [
+  ['recovers after one timeout', 'iPhone 13 Pro Max / iPhone 14 Plus', ['avc1.42001e', 'avc1.42001e', 'hvc1.1.6.L93.B0']],
+  ['times out twice', 'iPhone', ['avc1.42001e', 'avc1.42001e']],
+  ['does not retry a signature mismatch', 'iPhone', ['avc1.42001e']],
+]) test(`live 428px encoder ${scenario}`, async t => {
   phoneBrowser(t, { userAgent: firefoxIPhone,
-    gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', isFallbackAdapter: false },
-      features: new Set(['texture-compression-astc', 'timestamp-query']) }) },
     screen: { width: 428, height: 926, orientation: { type: 'portrait-primary' } },
     layout: { width: 428, height: 781, meta: 'width=device-width, initial-scale=1' } });
   document.addEventListener = () => {};
   document.removeEventListener = () => {};
-  let release, expire, armed = false, finishFrame = 0;
+  let release, armed = false, finishFrame = 0;
   const pending = new Promise(resolve => { release = resolve; });
   const configurations = [];
   const instances = [];
   class Encoder {
     state = 'unconfigured';
     constructor({ output }) { this.output = output; instances.push(this); }
-    configure(config) { configurations.push(config.codec); this.state = 'configured'; }
+    configure(config) { this.hevc = config.codec.startsWith('hvc1'); configurations.push(config.codec); this.state = 'configured'; }
     encode(frame) {
       const { timestamp } = frame;
       const index = Math.round(timestamp * 30 / 1e6);
-      const length = a15Encode.avcSlices[index];
+      const length = this.hevc ? [4110, 268, 415, 423, 1940, 231, 448, 1049][index]
+        : a15Encode.avcSlices[index] + Number(scenario === 'does not retry a signature mismatch');
       this.output({ timestamp, type: index === 0 ? 'key' : 'delta', byteLength: length + 4,
-        copyTo(bytes) { new DataView(bytes.buffer).setUint32(0, length); bytes[4] = index === 0 ? 5 : 1; } },
-      { decoderConfig: { description: Uint8Array.of(1, 66, 192, 12, 255).buffer } });
+        copyTo: bytes => { new DataView(bytes.buffer).setUint32(0, length); bytes[4] = this.hevc ? (index === 0 ? 40 : 2) : (index === 0 ? 5 : 1); } },
+      { decoderConfig: { description: this.hevc ? Uint8Array.of(1, 1, ...Array(19).fill(0), 3).buffer : Uint8Array.of(1, 66, 192, 12, 255).buffer } });
     }
-    flush() { armed = true; return pending; }
+    flush() {
+      armed = scenario === 'times out twice' || (scenario === 'recovers after one timeout' && instances.length === 1);
+      return armed ? pending : Promise.resolve();
+    }
     close() { this.state = 'closed'; }
   }
   const VideoFrame = class {
@@ -832,25 +874,19 @@ test('a late AVC completion cannot start HEVC after the encoder deadline', async
     Object.defineProperty(globalThis, name, { configurable: true, value });
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
   }
-  let timerRegistered;
-  const ready = new Promise(resolve => { timerRegistered = resolve; });
   const timeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
-    if (ms === 180 && armed) { expire = callback; timerRegistered(); return 0; }
+    if (ms === 180 && armed) { armed = false; queueMicrotask(() => callback(...args)); return 0; }
     return timeout(callback, ms, ...args);
   });
-  const checked = createDetector(await serve(t, staticPage)).detect();
-  await Promise.race([ready, checked]);
-  assert.equal(typeof expire, 'function');
-  expire();
-  const result = await checked;
-  assert.equal(result.label, 'iPhone');
-  assert.equal(result.modelDiagnostics.observed.videoEncode, undefined);
-  assert.equal(instances[0].state, 'closed');
-  assert.equal(finishFrame, 8);
+  const result = await createDetector(await serve(t, staticPage)).detect();
+  assert.equal(result.label, expected);
+  assert.equal(result.modelDiagnostics.observed.videoEncode?.hevcIdr, expected === 'iPhone' ? undefined : 4110);
+  assert.deepEqual(instances.map(encoder => encoder.state), codecs.map(() => 'closed'));
+  assert.equal(finishFrame, 8 * codecs.length);
   release();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(configurations, ['avc1.42001e']);
+  assert.deepEqual(configurations, codecs, 'a late AVC completion must not start HEVC');
 });
 
 for (const [renderer, profiles, expected] of [

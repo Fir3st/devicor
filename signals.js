@@ -16,10 +16,10 @@ export function field(value, maxLength = 160) {
   return value.trim().replace(/\s+/g, ' ') || null;
 }
 
-export async function boundedProbe(run) {
+export async function boundedProbe(run, timeoutResult = null) {
   let timeout;
   try {
-    return await Promise.race([run(), new Promise(resolve => { timeout = setTimeout(resolve, 180, null); })]);
+    return await Promise.race([run(), new Promise(resolve => { timeout = setTimeout(resolve, 180, timeoutResult); })]);
   } catch { return null; }
   finally { clearTimeout(timeout); }
 }

@@ -1,9 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Script } from 'node:vm';
+import { Script, runInNewContext } from 'node:vm';
 
 const root = new URL('../', import.meta.url);
+
+for (const readyState of ['loading', 'complete']) {
+  test(`the demo waits for load and two frames (initially ${readyState})`, async () => {
+    const html = await readFile(new URL('index.html', root), 'utf8');
+    const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)[1];
+    const window = new EventTarget();
+    const page = { readyState, getElementById: () => ({ previousElementSibling: {} }), documentElement: new EventTarget() };
+    page.querySelector = selector => selector === '#lookup-form' || selector === '#run' ? new EventTarget() : {};
+    const frames = [];
+    let runs = 0;
+    runInNewContext(script.replace("await import('./devicor.js')", 'await library'), {
+      window, document: page, navigator: { userAgent: 'test' }, screen: { width: 375, height: 812 }, devicePixelRatio: 3,
+      location: { search: '' }, URLSearchParams, console,
+      requestAnimationFrame: callback => frames.push(callback),
+      library: { createDetector: () => ({ detect() { runs++; return new Promise(() => {}); } }) },
+    });
+    await Promise.resolve();
+    assert.equal(runs, 0);
+    if (readyState === 'loading') {
+      assert.equal(frames.length, 0);
+      page.documentElement.dispatchEvent(new Event('devicor:bridge-ready'));
+      assert.equal(runs, 0);
+      page.readyState = 'complete';
+      window.dispatchEvent(new Event('load'));
+      await Promise.resolve();
+    }
+    assert.equal(frames.length, 1);
+    frames.shift()();
+    assert.equal(runs, 0);
+    assert.equal(frames.length, 1);
+    frames.shift()();
+    await Promise.resolve();
+    assert.equal(runs, 1);
+  });
+}
 
 test('the demo bootstrap does not require top-level await, which Safari 14 cannot parse', async () => {
   const html = await readFile(new URL('index.html', root), 'utf8');
